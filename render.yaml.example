@@ -1,0 +1,60 @@
+# Optional EXAMPLE Render Blueprint for persistent Node.js + Express + Socket.IO backend.
+# Rename to render.yaml ONLY if you choose Render as your hosting provider.
+# All secret values MUST be entered in the Render Dashboard (sync: false) — never commit secrets.
+
+services:
+  - type: web
+    name: spice-courtyard-api
+    runtime: node
+    region: singapore          # Closest Render region to Mumbai (ap-south-1)
+    plan: starter              # Persistent instance (required for reliable Socket.IO WebSockets)
+    rootDir: server
+    buildCommand: npm ci && npx prisma generate --schema=prisma-postgresql/schema.prisma
+    startCommand: node src/server.js
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: TZ
+        value: Asia/Kolkata
+      - key: TRUST_PROXY
+        value: "1"
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: CLIENT_ORIGIN
+        sync: false            # e.g. https://app.your-domain.example
+      - key: CLIENT_ORIGINS
+        sync: false            # e.g. https://app.your-domain.example
+      - key: POSTGRES_DATABASE_URL
+        sync: false            # Supabase Pooler URL with TLS (?sslmode=require&connection_limit=5; port 6543 adds &pgbouncer=true)
+      - key: DATABASE_CONNECTION_LIMIT
+        value: "5"             # Stays safely under Supabase Session Pooler's 15-client cap
+      - key: JWT_ACCESS_SECRET
+        generateValue: true    # Or paste 64-char random hex secret
+      - key: JWT_REFRESH_SECRET
+        generateValue: true    # Must differ from JWT_ACCESS_SECRET
+      - key: TWO_FACTOR_ENCRYPTION_KEY
+        sync: false            # Exact 64 random hex chars (32 bytes); back up offline!
+      - key: JWT_ISSUER
+        value: spice-courtyard-api
+      - key: JWT_AUDIENCE
+        value: spice-courtyard-staff
+      - key: JWT_ACCESS_EXPIRES_IN
+        value: 15m
+      - key: JWT_REFRESH_EXPIRES_IN
+        value: 7d
+      - key: TWO_FACTOR_ISSUER
+        value: Spice Courtyard
+      - key: IDLE_TIMEOUT_MINUTES
+        value: "30"
+      - key: MAX_FAILED_LOGIN_ATTEMPTS
+        value: "5"
+      - key: LOCKOUT_DURATION_MINUTES
+        value: "15"
+      - key: LOGIN_RATE_LIMIT_WINDOW_MS
+        value: "900000"
+      - key: LOGIN_RATE_LIMIT_MAX
+        value: "10"

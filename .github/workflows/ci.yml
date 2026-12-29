@@ -1,0 +1,149 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend-tests:
+    name: Backend Tests & Prisma Checks (PostgreSQL 17)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_only_not_prod
+          POSTGRES_DB: restaurant_management_system
+        ports:
+          - 6543:5432
+        options: >-
+          --health-cmd="pg_isready -h 127.0.0.1 -p 5432 -U postgres -d restaurant_management_system"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+
+    defaults:
+      run:
+        working-directory: server
+
+    env:
+      NODE_ENV: test
+      TZ: Asia/Kolkata
+      POSTGRES_DATABASE_URL: postgresql://postgres:ci_only_not_prod@127.0.0.1:6543/restaurant_management_system?sslmode=disable&connect_timeout=30
+      CLIENT_ORIGIN: http://localhost:5173
+      CLIENT_ORIGINS: http://localhost:5173
+
+      # Ephemeral CI-only dummy secrets — never used outside this throwaway runner
+      JWT_ACCESS_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      JWT_REFRESH_SECRET: fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
+      TWO_FACTOR_ENCRYPTION_KEY: a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90
+      COOKIE_SECURE: "false"
+      LOGIN_RATE_LIMIT_MAX: "200"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - name: Install backend dependencies
+        run: npm ci
+
+      - name: Audit runtime dependencies
+        run: npm audit --omit=dev
+
+      - name: Wait for PostgreSQL and verify TCP authentication
+        env:
+          PGPASSWORD: ci_only_not_prod
+        run: |
+          echo "Waiting for PostgreSQL TCP connection on 127.0.0.1:6543..."
+          for i in {1..30}; do
+            if psql -h 127.0.0.1 -p 6543 -U postgres -d restaurant_management_system -c "SELECT current_database(), current_user;" >/dev/null 2>&1; then
+              echo "PostgreSQL accepted authenticated TCP connection on attempt $i."
+              psql -h 127.0.0.1 -p 6543 -U postgres -d restaurant_management_system -c "SELECT current_database(), current_user, version();"
+              break
+            fi
+
+            if [ "$i" -eq 30 ]; then
+              echo "ERROR: PostgreSQL did not accept TCP connection on 127.0.0.1:6543."
+              ss -ltn || true
+              exit 1
+            fi
+
+            sleep 2
+          done
+
+      - name: Validate PostgreSQL Prisma schema & generate client
+        run: |
+          npx prisma validate --schema=prisma-postgresql/schema.prisma
+          npx prisma generate --schema=prisma-postgresql/schema.prisma
+
+      - name: Apply PostgreSQL schema & custom constraints via psql
+        env:
+          PGPASSWORD: ci_only_not_prod
+        run: |
+          psql -h 127.0.0.1 -p 6543 -U postgres -d restaurant_management_system -v ON_ERROR_STOP=1 -f prisma-postgresql/initial-schema.sql
+          psql -h 127.0.0.1 -p 6543 -U postgres -d restaurant_management_system -v ON_ERROR_STOP=1 -f prisma-postgresql/custom-constraints.sql
+
+      - name: Verify Prisma Client connectivity to ephemeral Postgres 17
+        run: |
+          node --input-type=module -e "import { checkDatabaseConnection, disconnectDatabase } from './src/config/db.js'; const s = await checkDatabaseConnection(); console.log(s); if (!s.connected) process.exit(1); await disconnectDatabase();"
+
+      - name: Seed sample data (required by integration tests)
+        run: npm run prisma:seed
+
+      - name: Run full backend test suite
+        run: |
+          node --test tests/phase1-schema.test.js
+          npm test
+
+  frontend-build:
+    name: Frontend Production Build & Secret Scan
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: client
+
+    env:
+      VITE_API_BASE_URL: https://api.ci-placeholder.example
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Audit frontend runtime dependencies
+        run: npm audit --omit=dev
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Scan built bundle for leaked secret patterns
+        run: |
+          if grep -rnE "POSTGRES_DATABASE_URL|DATABASE_URL|JWT_ACCESS_SECRET|JWT_REFRESH_SECRET|TWO_FACTOR_ENCRYPTION_KEY|postgresql://|mysql://" dist/; then
+            echo "ERROR: Potential secret reference detected in client/dist/"
+            exit 1
+          fi
+          echo "Clean: no secret patterns found in client/dist/"

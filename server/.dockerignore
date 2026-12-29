@@ -1,0 +1,17 @@
+node_modules
+npm-debug.log*
+.env
+.env.*
+!.env.example
+tests
+*.log
+*.sql
+*.sql.gz
+*.sql.enc
+*.pem
+*.key
+*.cnf
+coverage
+.git
+.gitignore
+

@@ -1,0 +1,63 @@
+{
+  "name": "spice-courtyard-server",
+  "version": "1.0.0",
+  "description": "Backend API and Socket.IO server for Spice Courtyard Restaurant Management System (Supabase PostgreSQL + Prisma)",
+  "type": "module",
+  "private": true,
+  "main": "src/server.js",
+  "scripts": {
+    "dev": "nodemon src/server.js",
+    "start": "node src/server.js",
+    "prisma:validate": "prisma validate --schema=prisma-postgresql/schema.prisma",
+    "prisma:generate": "prisma generate --schema=prisma-postgresql/schema.prisma",
+    "prisma:migrate": "prisma migrate dev --schema=prisma-postgresql/schema.prisma",
+    "prisma:migrate:status": "prisma migrate status --schema=prisma-postgresql/schema.prisma",
+    "prisma:migrate:deploy": "prisma migrate deploy --schema=prisma-postgresql/schema.prisma",
+    "prisma:seed": "node prisma/seed.js",
+    "prisma:studio": "prisma studio --schema=prisma-postgresql/schema.prisma",
+    "db:migrate:from-mysql": "node scripts/migrate-mysql-to-postgres.js",
+    "db:verify-migration": "node scripts/verify-migration.js",
+    "test": "node --test --test-concurrency=1 tests/auth.test.js tests/menu.test.js tests/tables.test.js tests/orders.test.js tests/kitchen-waiter.test.js tests/billing.test.js tests/billing-timeout.test.js tests/receptionist.test.js tests/owner.test.js tests/session-close-c1-l4.test.js tests/security.test.js",
+    "test:auth": "node --test tests/auth.test.js",
+    "test:menu": "node --test tests/menu.test.js",
+    "test:tables": "node --test tests/tables.test.js",
+    "test:orders": "node --test tests/orders.test.js",
+    "test:kitchen": "node --test tests/kitchen-waiter.test.js",
+    "test:billing": "node --test tests/billing.test.js",
+    "test:receptionist": "node --test tests/receptionist.test.js",
+    "test:owner": "node --test tests/owner.test.js",
+    "test:security": "node --test tests/security.test.js"
+  },
+  "prisma": {
+    "seed": "node prisma/seed.js"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.19.0",
+    "argon2": "^0.44.0",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.5",
+    "dotenv": "^16.6.1",
+    "express": "^5.1.0",
+    "express-rate-limit": "^8.7.6",
+    "helmet": "^8.1.0",
+    "jsonwebtoken": "^9.0.3",
+    "jszip": "^3.10.2",
+    "otpauth": "^9.6.0",
+    "pdfkit": "^0.21.0",
+    "qrcode": "^1.5.4",
+    "socket.io": "^4.8.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.10",
+    "prisma": "^6.19.0",
+    "socket.io-client": "^4.8.4",
+    "supertest": "^7.3.2"
+  },
+  "overrides": {
+    "@prisma/config": {
+      "deepmerge-ts": "8.0.3",
+      "effect": "3.22.6"
+    }
+  }
+}
