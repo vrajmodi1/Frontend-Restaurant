@@ -133,4 +133,31 @@ describe('Phase 6 & Phase 1 — Disposable Test Database Safety Guard & Bootstra
     assert.equal(parsed.db, '/spice_courtyard_test');
     assert.equal(parsed.user, 'spice_test');
   });
+
+  it('7. GitHub Actions CI mode allows ephemeral 127.0.0.1:6543/restaurant_management_system while still blocking Supabase', () => {
+    const ciEnv = {
+      GITHUB_ACTIONS: 'true',
+      CI: 'true',
+      POSTGRES_DATABASE_URL:
+        'postgresql://postgres:ci_only_not_prod@127.0.0.1:6543/restaurant_management_system?sslmode=disable',
+    };
+    const missingPath = path.join(os.tmpdir(), `nonexistent-ci-env-${Date.now()}`);
+    const info = bootstrapIsolatedTestEnv({ envTestPath: missingPath, targetEnv: ciEnv });
+    assert.deepEqual(info, {
+      protocol: 'postgresql:',
+      host: '127.0.0.1',
+      port: '6543',
+      database: 'restaurant_management_system',
+      user: 'postgres',
+    });
+
+    assert.throws(
+      () =>
+        assertIsolatedTestDatabase(
+          'postgresql://postgres.ref:pass@aws-1-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=require',
+          { ciMode: true }
+        ),
+      /Supabase database host/
+    );
+  });
 });

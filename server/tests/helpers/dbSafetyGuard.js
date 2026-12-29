@@ -11,7 +11,18 @@ const ALLOWED_PORT = '5433';
 const ALLOWED_DB_PATH = '/spice_courtyard_test';
 const ALLOWED_USER = 'spice_test';
 
-export function assertIsolatedTestDatabase(rawUrl = process.env.POSTGRES_DATABASE_URL) {
+const CI_ALLOWED_PORT = '6543';
+const CI_ALLOWED_DB_PATH = '/restaurant_management_system';
+const CI_ALLOWED_USER = 'postgres';
+
+export function isGitHubActionsCi(envObj = process.env) {
+  return envObj.GITHUB_ACTIONS === 'true' && envObj.CI === 'true';
+}
+
+export function assertIsolatedTestDatabase(
+  rawUrl = process.env.POSTGRES_DATABASE_URL,
+  { ciMode = isGitHubActionsCi() } = {}
+) {
   const value = typeof rawUrl === 'string' ? rawUrl.trim() : '';
   if (!value) {
     throw new Error(
@@ -39,16 +50,20 @@ export function assertIsolatedTestDatabase(rawUrl = process.env.POSTGRES_DATABAS
     );
   }
 
-  if (host !== ALLOWED_HOST || parsed.port !== ALLOWED_PORT || parsed.pathname !== ALLOWED_DB_PATH) {
+  const expectedPort = ciMode ? CI_ALLOWED_PORT : ALLOWED_PORT;
+  const expectedDbPath = ciMode ? CI_ALLOWED_DB_PATH : ALLOWED_DB_PATH;
+  const expectedUser = ciMode ? CI_ALLOWED_USER : ALLOWED_USER;
+
+  if (host !== ALLOWED_HOST || parsed.port !== expectedPort || parsed.pathname !== expectedDbPath) {
     throw new Error(
-      `DB_SAFETY_BLOCKED: Target "${host}:${parsed.port || '(default)'}${parsed.pathname}" does not match required isolated database "${ALLOWED_HOST}:${ALLOWED_PORT}${ALLOWED_DB_PATH}".`
+      `DB_SAFETY_BLOCKED: Target "${host}:${parsed.port || '(default)'}${parsed.pathname}" does not match required isolated database "${ALLOWED_HOST}:${expectedPort}${expectedDbPath}".`
     );
   }
 
   const user = decodeURIComponent(parsed.username || '');
-  if (user !== ALLOWED_USER) {
+  if (user !== expectedUser) {
     throw new Error(
-      `DB_SAFETY_BLOCKED: Database user "${user || '(empty)'}" is not allowed. Expected "${ALLOWED_USER}".`
+      `DB_SAFETY_BLOCKED: Database user "${user || '(empty)'}" is not allowed. Expected "${expectedUser}".`
     );
   }
 
