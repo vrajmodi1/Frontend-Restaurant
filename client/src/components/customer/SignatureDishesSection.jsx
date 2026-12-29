@@ -1,6 +1,6 @@
 import { BRAND_ASSETS } from '../../constants/brandAssets.js';
-import DishCard from '../DishCard.jsx';
 import GoldSeparator from './GoldSeparator.jsx';
+import MobileDishCarousel from './MobileDishCarousel.jsx';
 import { LuxuryImage, Reveal } from './Reveal.jsx';
 
 /**
@@ -147,13 +147,12 @@ export default function SignatureDishesSection({
               </div>
             </Reveal>
 
-            <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
-              {dishes.map((item, index) => (
-                <Reveal key={item.id} variant="up" delay={Math.min(index % 3, 2) * 90}>
-                  <DishCard item={item} featured />
-                </Reveal>
-              ))}
-            </div>
+            <MobileDishCarousel
+              items={dishes}
+              featured
+              ariaLabel="Signature dishes"
+              staggerStepMs={90}
+            />
           </div>
         )}
 

@@ -530,3 +530,12 @@
     scroll-behavior: auto;
   }
 }
+
+.sc-no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.sc-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

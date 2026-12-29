@@ -17,6 +17,32 @@ export function hasGenuineSignatureSignal(item) {
   return typeof item.orderedCount === 'number' && item.orderedCount > 0;
 }
 
+const SIGNATURE_DISH_IMAGES = [
+  [/\brasmalai\b/, '/images/signature/rasmalai.png'],
+  [/\bmasala\s+chai\b/, '/images/signature/masala-chai.png'],
+  [/\bcrispy\s+corn\s+pepper\b/, '/images/signature/crispy-corn-pepper.png'],
+  [/\bpaneer\s+butter\s+masala\b/, '/images/signature/paneer-butter-masala.png'],
+  [/\bgarlic\s+naan\b/, '/images/signature/garlic-naan.png'],
+  [/\btandoori\s+roti\b/, '/images/signature/tandoori-roti.png'],
+  [/\bamritsari\s+fish\s+fry\b/, '/images/menu/amritsari-fish-fry.png'],
+  [/\bbutter\s+chicken\b/, '/images/menu/butter-chicken.png'],
+  [/\bbutter\s+naan\b/, '/images/menu/butter-naan.png'],
+  [/\bchicken\s+tikka\b/, '/images/menu/chicken-tikka.png'],
+  [/\bdal\s+makhani\b/, '/images/menu/dal-makhani.png'],
+  [/\bfilter\s+coffee\b/, '/images/menu/filter-coffee.png'],
+  [/\bfresh\s+lime\s+soda\b/, '/images/menu/fresh-lime-soda.png'],
+  [/\bgajar\s+ka\s+halwa\b/, '/images/menu/gajar-ka-halwa.png'],
+  [/\bgoan\s+prawn\s+curry\b/, '/images/menu/goan-prawn-curry.png'],
+  [/\bhara\s+bhara\s+kebab\b/, '/images/menu/hara-bara-kebab.png'],
+  [/\bhyderabadi\s+chicken\b/, '/images/menu/hyderabadi-chicken.png'],
+  [/\bjeera\s+rice\b/, '/images/menu/jeera-rice.png'],
+  [/\bkadai\s+vegetable\b/, '/images/menu/kadai-vegetable.png'],
+  [/\bmango\s+lassi\b/, '/images/menu/mango-lassi.png'],
+  [/\bmutton\s+seekh\s+kebab\b/, '/images/menu/mutton-seekh-kebab.png'],
+  [/\bpalak\s+paneer\b/, '/images/menu/palak-paneer.png'],
+  [/\brogan\s+josh\b/, '/images/menu/rogan-josh.png'],
+];
+
 /**
  * Matches a dish photograph only when the visual match is genuinely reasonable.
  * Returns null when no supplied culinary photograph fits so DishCard renders an emblem card.
@@ -28,6 +54,12 @@ export function resolveDishImage(item) {
   const nameLower = String(item.name || '').toLowerCase();
   const categoryName = String(item.categoryName || '');
   const categoryLower = categoryName.toLowerCase();
+
+  for (const [pattern, imagePath] of SIGNATURE_DISH_IMAGES) {
+    if (pattern.test(nameLower)) {
+      return imagePath;
+    }
+  }
 
   // Explicit dish-keyword matching first (prevents e.g. Naan showing Biryani or Chai showing Dal)
   if (/\b(biryani|pulao|fried rice|jeera rice|steamed rice)\b/.test(nameLower)) {

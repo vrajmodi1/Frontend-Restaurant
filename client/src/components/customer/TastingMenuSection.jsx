@@ -1,7 +1,7 @@
 import { BRAND_ASSETS } from '../../constants/brandAssets.js';
-import DishCard from '../DishCard.jsx';
 import VegBadge from '../VegBadge.jsx';
 import GoldSeparator from './GoldSeparator.jsx';
+import MobileDishCarousel from './MobileDishCarousel.jsx';
 import { Reveal } from './Reveal.jsx';
 
 const DIETARY_OPTIONS = [
@@ -112,10 +112,7 @@ export default function TastingMenuSection({
               { src: BRAND_ASSETS.menuBiryaniThumb, label: 'Saffron Dum Biryanis' },
               { src: BRAND_ASSETS.menuPaneerThumb, label: 'Clay-Oven Paneer' },
             ].map((dish) => (
-              <div
-                key={dish.label}
-                className="flex shrink-0 items-center gap-3 whitespace-nowrap"
-              >
+              <div key={dish.label} className="flex shrink-0 items-center gap-3 whitespace-nowrap">
                 <img
                   src={dish.src}
                   alt=""
@@ -123,7 +120,7 @@ export default function TastingMenuSection({
                   height={56}
                   loading="lazy"
                   decoding="async"
-                  className="h-14 w-14 rounded-2xl border border-[#9F783C]/50 object-cover brightness-[1.15] contrast-[1.05] saturate-[1.08] shadow-md"
+                  className="h-14 w-14 rounded-2xl border border-[#9F783C]/50 object-cover shadow-md brightness-[1.15] contrast-[1.05] saturate-[1.08]"
                 />
                 <span className="font-[family-name:var(--font-hero-sans)] text-[11px] font-medium tracking-[1.3px] text-[#D6CEC2] uppercase">
                   {dish.label}
@@ -268,7 +265,7 @@ export default function TastingMenuSection({
                 </div>
 
                 {/* Styled Sort Select */}
-                <div className="relative min-w-0 flex-1 sm:flex-initial">
+                <div className="relative w-full sm:w-auto sm:flex-initial">
                   <label htmlFor="menu-sort" className="sr-only">
                     Sort menu items
                   </label>
@@ -423,13 +420,11 @@ export default function TastingMenuSection({
           </div>
         ) : (
           <>
-            <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
-              {items.map((item, index) => (
-                <Reveal key={item.id} variant="up" delay={Math.min(index % 3, 2) * 80}>
-                  <DishCard item={item} />
-                </Reveal>
-              ))}
-            </div>
+            <MobileDishCarousel
+              items={items}
+              ariaLabel="The Tasting Menu dishes"
+              staggerStepMs={80}
+            />
 
             {pagination.totalPages > 1 && (
               <nav

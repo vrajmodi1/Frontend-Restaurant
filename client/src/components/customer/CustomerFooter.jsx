@@ -72,13 +72,13 @@ export default function CustomerFooter({ brandName = 'Spice Courtyard', restaura
         <div className="absolute inset-0 bg-gradient-to-r from-[#090908]/55 via-[#090908]/30 to-[#090908]/15" />
       </div>
 
-      <div className="relative z-10 mx-auto max-w-6xl px-4 py-16 sm:px-6 sm:py-24">
+      <div className="relative z-10 mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-24">
         <Reveal
           variant="up"
-          className="grid grid-cols-1 items-center gap-10 lg:grid-cols-[0.45fr_1fr_0.45fr] lg:gap-12"
+          className="grid grid-cols-2 items-start gap-x-6 gap-y-10 lg:grid-cols-[0.45fr_1fr_0.45fr] lg:items-center lg:gap-12"
         >
-          {/* Center Featured Brand Card (visually central on desktop; first on mobile stack) */}
-          <div className="relative order-1 mx-auto w-full max-w-xl overflow-hidden bg-[#0E0D0B] px-8 py-12 shadow-2xl sm:px-14 sm:py-16 lg:order-2 lg:max-w-none lg:px-14 lg:py-20">
+          {/* Center Featured Brand Card (visually central on desktop; first full-width on mobile stack) */}
+          <div className="relative order-1 col-span-2 mx-auto w-full max-w-xl overflow-hidden bg-[#0E0D0B] px-6 py-10 shadow-2xl sm:px-14 sm:py-16 lg:order-2 lg:col-span-1 lg:max-w-none lg:px-14 lg:py-20">
             {/* Tile pattern inside brand card */}
             <div
               aria-hidden="true"
@@ -204,12 +204,12 @@ export default function CustomerFooter({ brandName = 'Spice Courtyard', restaura
           </div>
 
           {/* Left Navigation Column matching footer-list */}
-          <ul className="order-2 grid gap-4 sm:gap-5 lg:order-1">
+          <ul className="order-2 grid gap-3.5 sm:gap-5 lg:order-1">
             {FOOTER_LEFT_LINKS.map((item) => (
               <li key={item.href}>
                 <a
                   href={item.href}
-                  className="inline-block font-[family-name:var(--font-hero-sans)] text-xs font-bold tracking-[3px] text-[#D6CEC2] uppercase transition-colors duration-200 hover:text-[#E4C590] focus-visible:text-[#E4C590] focus-visible:outline-none"
+                  className="inline-block font-[family-name:var(--font-hero-sans)] text-xs font-bold tracking-[2px] text-[#D6CEC2] uppercase transition-colors duration-200 hover:text-[#E4C590] focus-visible:text-[#E4C590] focus-visible:outline-none sm:tracking-[3px]"
                 >
                   {item.label}
                 </a>
@@ -218,11 +218,11 @@ export default function CustomerFooter({ brandName = 'Spice Courtyard', restaura
           </ul>
 
           {/* Right Action & Directory Column matching footer-list */}
-          <ul className="order-3 grid gap-4 sm:gap-5 lg:order-3">
+          <ul className="order-3 grid gap-3.5 sm:gap-5 lg:order-3">
             <li>
               <Link
                 to="/login"
-                className="inline-block font-[family-name:var(--font-hero-sans)] text-xs font-bold tracking-[3px] text-[#D6CEC2] uppercase transition-colors duration-200 hover:text-[#E4C590] focus-visible:text-[#E4C590] focus-visible:outline-none"
+                className="inline-block font-[family-name:var(--font-hero-sans)] text-xs font-bold tracking-[2px] text-[#D6CEC2] uppercase transition-colors duration-200 hover:text-[#E4C590] focus-visible:text-[#E4C590] focus-visible:outline-none sm:tracking-[3px]"
               >
                 Staff Portal
               </Link>
@@ -232,7 +232,7 @@ export default function CustomerFooter({ brandName = 'Spice Courtyard', restaura
                 href={mapsHref}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-block font-[family-name:var(--font-hero-sans)] text-xs font-bold tracking-[3px] text-[#D6CEC2] uppercase transition-colors duration-200 hover:text-[#E4C590] focus-visible:text-[#E4C590] focus-visible:outline-none"
+                className="inline-block font-[family-name:var(--font-hero-sans)] text-xs font-bold tracking-[2px] text-[#D6CEC2] uppercase transition-colors duration-200 hover:text-[#E4C590] focus-visible:text-[#E4C590] focus-visible:outline-none sm:tracking-[3px]"
               >
                 Google Map
               </a>
@@ -240,7 +240,7 @@ export default function CustomerFooter({ brandName = 'Spice Courtyard', restaura
             <li>
               <a
                 href={phoneHref}
-                className="inline-block font-[family-name:var(--font-hero-sans)] text-xs font-bold tracking-[3px] text-[#D6CEC2] uppercase transition-colors duration-200 hover:text-[#E4C590] focus-visible:text-[#E4C590] focus-visible:outline-none"
+                className="inline-block font-[family-name:var(--font-hero-sans)] text-xs font-bold tracking-[2px] text-[#D6CEC2] uppercase transition-colors duration-200 hover:text-[#E4C590] focus-visible:text-[#E4C590] focus-visible:outline-none sm:tracking-[3px]"
               >
                 Call Desk
               </a>
@@ -248,7 +248,7 @@ export default function CustomerFooter({ brandName = 'Spice Courtyard', restaura
             <li>
               <a
                 href={emailHref}
-                className="inline-block font-[family-name:var(--font-hero-sans)] text-xs font-bold tracking-[3px] text-[#D6CEC2] uppercase transition-colors duration-200 hover:text-[#E4C590] focus-visible:text-[#E4C590] focus-visible:outline-none"
+                className="inline-block font-[family-name:var(--font-hero-sans)] text-xs font-bold tracking-[2px] text-[#D6CEC2] uppercase transition-colors duration-200 hover:text-[#E4C590] focus-visible:text-[#E4C590] focus-visible:outline-none sm:tracking-[3px]"
               >
                 Email Desk
               </a>
@@ -256,7 +256,7 @@ export default function CustomerFooter({ brandName = 'Spice Courtyard', restaura
             <li>
               <a
                 href="/#top"
-                className="inline-block font-[family-name:var(--font-hero-sans)] text-xs font-bold tracking-[3px] text-[#D6CEC2] uppercase transition-colors duration-200 hover:text-[#E4C590] focus-visible:text-[#E4C590] focus-visible:outline-none"
+                className="inline-block font-[family-name:var(--font-hero-sans)] text-xs font-bold tracking-[2px] text-[#D6CEC2] uppercase transition-colors duration-200 hover:text-[#E4C590] focus-visible:text-[#E4C590] focus-visible:outline-none sm:tracking-[3px]"
               >
                 Back to Top
               </a>
@@ -265,7 +265,7 @@ export default function CustomerFooter({ brandName = 'Spice Courtyard', restaura
         </Reveal>
 
         {/* Copyright line & circular champagne Back-to-Top button matching reference bottom-right */}
-        <div className="relative mt-14 pt-6 text-center text-xs tracking-wide text-[#D6CEC2]">
+        <div className="relative mt-10 pt-6 text-center text-xs tracking-wide text-[#D6CEC2] sm:mt-14">
           <p>
             © {new Date().getFullYear()} {brandName} · Prices in INR · Times in Asia/Kolkata
           </p>

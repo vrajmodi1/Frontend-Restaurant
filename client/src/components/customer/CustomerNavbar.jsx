@@ -103,7 +103,10 @@ export default function CustomerNavbar({ brandName, restaurant }) {
         </nav>
 
         <div className="flex items-center gap-3">
-          <Link to="/login" className="sc-btn-primary min-h-10 px-5 py-2">
+          <Link
+            to="/login"
+            className="sc-btn-primary min-h-9 px-5 py-2 max-sm:px-3.5 max-sm:py-1.5 max-sm:text-[10px] max-sm:tracking-[1.6px] sm:min-h-10"
+          >
             Staff Portal
           </Link>
 

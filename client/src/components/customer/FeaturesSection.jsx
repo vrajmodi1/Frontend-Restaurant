@@ -1,5 +1,7 @@
 import { BRAND_ASSETS } from '../../constants/brandAssets.js';
+import { useMobileCarousel } from '../../hooks/useMobileCarousel.js';
 import GoldSeparator from './GoldSeparator.jsx';
+import { MobileCarouselDots } from './MobileCarousel.jsx';
 import { Reveal } from './Reveal.jsx';
 
 const FEATURES_ITEMS = [
@@ -31,6 +33,9 @@ const FEATURES_ITEMS = [
  * artwork in a responsive 3-column desktop, 2-column tablet, and single-column mobile grid.
  */
 export default function FeaturesSection() {
+  const { trackRef, activeIndex, handleScroll, scrollToIndex, handleTabKeyDown } =
+    useMobileCarousel(FEATURES_ITEMS);
+
   return (
     <section
       id="features"
@@ -47,38 +52,57 @@ export default function FeaturesSection() {
           </h2>
         </Reveal>
 
-        <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
-          {FEATURES_ITEMS.map((item, index) => (
-            <Reveal
-              key={item.title}
-              variant="up"
-              delay={index * 90}
-              className={`group flex h-full flex-col items-center rounded-2xl border border-[#9F783C]/30 px-7 py-10 text-center transition-colors duration-300 hover:border-[#E4C590]/65 ${
-                index % 2 === 0 ? 'bg-[#141210]/95' : 'bg-[#0F0E0C]/95'
-              }`}
-            >
-              <div className="mb-6 flex h-24 w-28 items-center justify-center">
-                <img
-                  src={item.icon}
-                  alt={item.alt}
-                  width={100}
-                  height={80}
-                  loading="lazy"
-                  decoding="async"
-                  className="h-20 w-auto object-contain transition-transform duration-300 ease-out motion-safe:group-hover:scale-105"
-                />
-              </div>
-              <h3 className="font-[family-name:var(--font-hero-serif)] text-2xl font-normal tracking-tight text-[#FAF6EE] sm:text-[1.7rem]">
-                {item.title}
-              </h3>
-              <p className="mt-3 max-w-xs text-sm leading-relaxed text-[#CFC6B8]">
-                {item.description}
-              </p>
-            </Reveal>
-          ))}
+        <div
+          role="region"
+          aria-roledescription="carousel"
+          aria-label="Our Craft and Hospitality"
+          className="relative"
+        >
+          <div
+            ref={trackRef}
+            onScroll={handleScroll}
+            style={{ touchAction: 'pan-x pan-y', overscrollBehaviorX: 'contain' }}
+            className="sc-no-scrollbar -mx-4 flex snap-x snap-mandatory gap-4 overflow-x-auto px-4 pb-2 motion-safe:scroll-smooth sm:mx-0 sm:grid sm:grid-cols-1 sm:gap-6 sm:overflow-visible sm:px-0 sm:pb-0 md:grid-cols-2 lg:grid-cols-3"
+          >
+            {FEATURES_ITEMS.map((item, index) => (
+              <Reveal
+                key={item.title}
+                variant="up"
+                delay={index * 90}
+                className={`group flex h-full w-[74vw] max-w-[300px] shrink-0 snap-start flex-col items-center rounded-2xl border border-[#9F783C]/30 px-7 py-10 text-center transition-colors duration-300 hover:border-[#E4C590]/65 sm:w-auto sm:max-w-none sm:shrink ${
+                  index % 2 === 0 ? 'bg-[#141210]/95' : 'bg-[#0F0E0C]/95'
+                }`}
+              >
+                <div className="mb-6 flex h-24 w-28 items-center justify-center">
+                  <img
+                    src={item.icon}
+                    alt={item.alt}
+                    width={100}
+                    height={80}
+                    loading="lazy"
+                    decoding="async"
+                    className="h-20 w-auto object-contain transition-transform duration-300 ease-out motion-safe:group-hover:scale-105"
+                  />
+                </div>
+                <h3 className="font-[family-name:var(--font-hero-serif)] text-2xl font-normal tracking-tight text-[#FAF6EE] sm:text-[1.7rem]">
+                  {item.title}
+                </h3>
+                <p className="mt-3 max-w-xs text-sm leading-relaxed text-[#CFC6B8]">
+                  {item.description}
+                </p>
+              </Reveal>
+            ))}
+          </div>
+
+          <MobileCarouselDots
+            items={FEATURES_ITEMS}
+            activeIndex={activeIndex}
+            ariaLabel="Our Craft and Hospitality"
+            onSelect={scrollToIndex}
+            onKeyDown={handleTabKeyDown}
+          />
         </div>
       </div>
     </section>
   );
 }
-

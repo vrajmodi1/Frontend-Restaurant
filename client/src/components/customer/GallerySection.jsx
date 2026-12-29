@@ -1,5 +1,7 @@
 import { BRAND_ASSETS } from '../../constants/brandAssets.js';
+import { useMobileCarousel } from '../../hooks/useMobileCarousel.js';
 import GoldSeparator from './GoldSeparator.jsx';
+import { MobileCarouselDots } from './MobileCarousel.jsx';
 import { LuxuryImage, Reveal } from './Reveal.jsx';
 
 const GALLERY_ITEMS = [
@@ -19,7 +21,7 @@ const GALLERY_ITEMS = [
     subtitle: 'Charred skewers with Kashmiri chilli and fresh mint',
     tag: 'Tandoor',
     spanClass: 'lg:col-span-5',
-    aspectClass: 'aspect-[16/10]',
+    aspectClass: 'aspect-[4/3] sm:aspect-[16/10]',
   },
   {
     src: '/images/gallery-ambience.jpg',
@@ -28,7 +30,7 @@ const GALLERY_ITEMS = [
     subtitle: 'Green cardamom, saffron, and star anise toasted fresh daily',
     tag: 'Pantry',
     spanClass: 'lg:col-span-5',
-    aspectClass: 'aspect-[16/10]',
+    aspectClass: 'aspect-[4/3] sm:aspect-[16/10]',
   },
   {
     src: BRAND_ASSETS.eventPlatterImg,
@@ -60,6 +62,9 @@ const GALLERY_ITEMS = [
 ];
 
 export default function GallerySection({ brandName }) {
+  const { trackRef, activeIndex, handleScroll, scrollToIndex, handleTabKeyDown } =
+    useMobileCarousel(GALLERY_ITEMS);
+
   return (
     <section
       id="gallery"
@@ -90,41 +95,61 @@ export default function GallerySection({ brandName }) {
           </p>
         </Reveal>
 
-        {/* Asymmetrical Editorial Gallery Grid */}
-        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-12">
-          {GALLERY_ITEMS.map((item, index) => (
-            <Reveal
-              as="figure"
-              key={item.src}
-              variant="up"
-              delay={index * 85}
-              className={`group relative overflow-hidden rounded-3xl border border-[#9F783C]/25 bg-[#141210] transition-[border-color,box-shadow] duration-500 hover:border-[#E6C27A]/60 hover:shadow-[0_24px_60px_-20px_rgba(212,175,99,0.24)] ${item.spanClass}`}
-            >
-              <div
-                className={`relative h-full w-full overflow-hidden bg-[#12110F] ${item.aspectClass}`}
+        {/* Mobile horizontal scroll-snap carousel; preserved Asymmetrical Editorial Gallery Grid on sm+ */}
+        <div
+          role="region"
+          aria-roledescription="carousel"
+          aria-label="Atmosphere and Craft gallery"
+          className="relative"
+        >
+          <div
+            ref={trackRef}
+            onScroll={handleScroll}
+            style={{ touchAction: 'pan-x pan-y', overscrollBehaviorX: 'contain' }}
+            className="sc-no-scrollbar -mx-4 flex snap-x snap-mandatory gap-4 overflow-x-auto px-4 pb-2 motion-safe:scroll-smooth sm:mx-0 sm:grid sm:grid-cols-2 sm:gap-5 sm:overflow-visible sm:px-0 sm:pb-0 lg:grid-cols-12"
+          >
+            {GALLERY_ITEMS.map((item, index) => (
+              <Reveal
+                as="figure"
+                key={item.src}
+                variant="up"
+                delay={index * 85}
+                className={`group relative w-[74vw] max-w-[300px] shrink-0 snap-start overflow-hidden rounded-3xl border border-[#9F783C]/25 bg-[#141210] transition-[border-color,box-shadow] duration-500 hover:border-[#E6C27A]/60 hover:shadow-[0_24px_60px_-20px_rgba(212,175,99,0.24)] sm:w-auto sm:max-w-none sm:shrink ${item.spanClass}`}
               >
-                <LuxuryImage
-                  src={item.src}
-                  alt={item.alt}
-                  loading="lazy"
-                  className="sc-dish-image h-full w-full object-cover brightness-[1.16] contrast-[1.05] saturate-[1.08]"
-                />
                 <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#090908]/68 via-[#090908]/10 to-transparent"
-                />
-                <figcaption className="absolute right-0 bottom-0 left-0 p-6 sm:p-7">
-                  <span className="inline-block rounded-full border border-[#D4AF63]/45 bg-[#090908]/80 px-2.5 py-0.5 text-[10px] font-semibold tracking-[0.2em] text-[#E6C27A] uppercase backdrop-blur-sm">
-                    {item.tag}
-                  </span>
-                  <p className="mt-2.5 font-serif text-2xl font-semibold text-[#F5EFE6] sm:text-3xl">
-                    {item.caption}
-                  </p>
-                  <p className="mt-1 text-sm text-[#CFC6B8]">{item.subtitle}</p>
-                </figcaption>
-              </div>
-            </Reveal>
-          ))}
+                  className={`relative h-full w-full overflow-hidden bg-[#12110F] ${item.aspectClass}`}
+                >
+                  <LuxuryImage
+                    src={item.src}
+                    alt={item.alt}
+                    loading="lazy"
+                    className="sc-dish-image h-full w-full object-cover brightness-[1.16] contrast-[1.05] saturate-[1.08]"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#090908]/68 via-[#090908]/10 to-transparent"
+                  />
+                  <figcaption className="absolute right-0 bottom-0 left-0 p-6 sm:p-7">
+                    <span className="inline-block rounded-full border border-[#D4AF63]/45 bg-[#090908]/80 px-2.5 py-0.5 text-[10px] font-semibold tracking-[0.2em] text-[#E6C27A] uppercase backdrop-blur-sm">
+                      {item.tag}
+                    </span>
+                    <p className="mt-2.5 font-serif text-2xl font-semibold text-[#F5EFE6] sm:text-3xl">
+                      {item.caption}
+                    </p>
+                    <p className="mt-1 text-sm text-[#CFC6B8]">{item.subtitle}</p>
+                  </figcaption>
+                </div>
+              </Reveal>
+            ))}
+          </div>
+
+          <MobileCarouselDots
+            items={GALLERY_ITEMS}
+            activeIndex={activeIndex}
+            ariaLabel="Atmosphere and Craft gallery"
+            onSelect={scrollToIndex}
+            onKeyDown={handleTabKeyDown}
+          />
         </div>
       </div>
     </section>

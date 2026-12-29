@@ -64,9 +64,33 @@ describe('Signature Dishes data selection, honest photography & states', () => {
       '/images/dish-biryani.jpg'
     );
     expect(resolveDishImage({ name: 'Garlic Naan', categoryName: 'Breads & Rice' })).toBe(
-      '/images/dish-curry.jpg'
+      '/images/signature/garlic-naan.png'
     );
-    expect(resolveDishImage({ name: 'Fresh Lime Soda', categoryName: 'Beverages' })).toBeNull();
+    expect(resolveDishImage({ name: 'Rasmalai', categoryName: 'Desserts' })).toBe(
+      '/images/signature/rasmalai.png'
+    );
+    expect(resolveDishImage({ name: 'Masala Chai', categoryName: 'Beverages' })).toBe(
+      '/images/signature/masala-chai.png'
+    );
+    expect(resolveDishImage({ name: 'Crispy Corn Pepper', categoryName: 'Starters' })).toBe(
+      '/images/signature/crispy-corn-pepper.png'
+    );
+    expect(resolveDishImage({ name: 'Paneer Butter Masala', categoryName: 'Main Course' })).toBe(
+      '/images/signature/paneer-butter-masala.png'
+    );
+    expect(resolveDishImage({ name: 'Tandoori Roti', categoryName: 'Breads & Rice' })).toBe(
+      '/images/signature/tandoori-roti.png'
+    );
+    expect(resolveDishImage({ name: 'Fresh Lime Soda', categoryName: 'Beverages' })).toBe(
+      '/images/menu/fresh-lime-soda.png'
+    );
+    expect(
+      resolveDishImage({ name: 'Hyderabadi Chicken Biryani', categoryName: 'Breads & Rice' })
+    ).toBe('/images/menu/hyderabadi-chicken.png');
+    expect(resolveDishImage({ name: 'Butter Chicken', categoryName: 'Main Course' })).toBe(
+      '/images/menu/butter-chicken.png'
+    );
+    expect(resolveDishImage({ name: 'Sparkling Water', categoryName: 'Beverages' })).toBeNull();
     expect(resolveDishImage({ name: 'Roasted Tomato Soup', categoryName: 'Soups' })).toBeNull();
   });
 
