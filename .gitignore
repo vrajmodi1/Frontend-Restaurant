@@ -49,7 +49,8 @@ backups/
 
 # Track PostgreSQL schema and constraints required by CI
 !server/prisma-postgresql/initial-schema.sql
-!server/prisma-postgresql/custom-constraints.sql!server/prisma/migrations/**/*.sql
+!server/prisma-postgresql/custom-constraints.sql
+!server/prisma/migrations/**/*.sql
 *.sql.gz
 *.sql.enc
 
