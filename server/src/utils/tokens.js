@@ -113,3 +113,24 @@ export function getRefreshExpiryDate() {
   return new Date(Date.now() + parseDurationMs(env.jwtRefreshExpiresIn));
 }
 
+export function getIdleTimeoutMs() {
+  return env.idleTimeoutMinutes * 60 * 1000;
+}
+
+/**
+ * Determine whether a session has exceeded the configured idle timeout.
+ * Uses strict `>` semantics matching REST authentication middleware.
+ * @param {Date|string|number|null|undefined} lastActivityAt
+ * @param {number} [nowMs=Date.now()]
+ * @returns {boolean}
+ */
+export function isSessionIdleExpired(lastActivityAt, nowMs = Date.now()) {
+  if (!lastActivityAt) return true;
+  const lastActivityMs =
+    lastActivityAt instanceof Date
+      ? lastActivityAt.getTime()
+      : new Date(lastActivityAt).getTime();
+  if (!Number.isFinite(lastActivityMs)) return true;
+  return nowMs - lastActivityMs > getIdleTimeoutMs();
+}
+

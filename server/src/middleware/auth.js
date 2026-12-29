@@ -2,9 +2,7 @@ import prisma from '../config/db.js';
 import { env } from '../config/env.js';
 import { AppError } from '../utils/AppError.js';
 import { getClientIp, writeAuditLog } from '../utils/audit.js';
-import { verifyAccessToken } from '../utils/tokens.js';
-
-const IDLE_TIMEOUT_MS = () => env.idleTimeoutMinutes * 60 * 1000;
+import { isSessionIdleExpired, verifyAccessToken } from '../utils/tokens.js';
 
 /**
  * Strip all sensitive fields before attaching user to `req.user` or returning JSON.
@@ -80,7 +78,7 @@ export async function authenticate(req, _res, next) {
         throw new AppError('Session has been revoked or expired.', 401, 'SESSION_REVOKED');
       }
 
-      if (Date.now() - activeFamilyToken.lastActivityAt.getTime() > IDLE_TIMEOUT_MS()) {
+      if (isSessionIdleExpired(activeFamilyToken.lastActivityAt)) {
         await prisma.refreshToken.updateMany({
           where: { familyId: String(payload.fid), revokedAt: null },
           data: { revokedAt: new Date() },

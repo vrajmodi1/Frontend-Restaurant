@@ -2,14 +2,15 @@
 //
 // API_BASE_URL (REST API calls):
 // - If VITE_API_BASE_URL is set          -> uses it directly (no trailing slash).
-// - In production when unset/empty       -> "" (same-origin relative `/api/...`,
-//                                           ideal for Vercel reverse-proxy rewrites
-//                                           keeping SameSite=Strict cookies intact).
-// - In local dev when unset              -> http(s)://<current-host>:5000
-//                                           (works on laptop localhost AND Android LAN IP).
+// - In production & local dev when unset -> "" (same-origin relative `/api/...`,
+//                                           routed through the Vite `/api` proxy in
+//                                           local dev and Vercel `/api/:path*` rewrites
+//                                           in production, keeping HTTP-only refresh
+//                                           & SameSite=Strict CSRF cookies same-origin).
 //
 // SOCKET_URL (Socket.IO WebSocket connections):
-// - If VITE_SOCKET_URL is set            -> uses it directly (e.g. Render backend URL).
+// - If VITE_SOCKET_URL is set            -> uses it directly (e.g. Render backend URL
+//                                           or Vite origin to route via `/socket.io`).
 // - Else if VITE_API_BASE_URL is set     -> reuses VITE_API_BASE_URL.
 // - In production when both unset        -> window.location.origin (same-origin fallback).
 // - In local dev when both unset         -> http(s)://<current-host>:5000.
@@ -25,9 +26,7 @@ function resolveDevBackendOrigin() {
 }
 
 function resolveApiBaseUrl() {
-  if (configuredApiBase) return configuredApiBase;
-  if (import.meta.env.PROD) return '';
-  return resolveDevBackendOrigin();
+  return configuredApiBase;
 }
 
 function resolveSocketUrl() {
@@ -53,4 +52,3 @@ export function apiUrl(path) {
   const normalized = path.startsWith('/') ? path : `/${path}`;
   return `${API_BASE_URL}${normalized}`;
 }
-

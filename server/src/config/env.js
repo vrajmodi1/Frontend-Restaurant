@@ -1,6 +1,9 @@
 import dotenv from 'dotenv';
 
-dotenv.config();
+// Never auto-load server/.env during automated tests; tests must load .env.test explicitly.
+if (process.env.NODE_ENV !== 'test') {
+  dotenv.config();
+}
 
 // Never log or expose secret values.
 const requiredKeys = [

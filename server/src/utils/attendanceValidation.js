@@ -4,6 +4,8 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH_RE = /^\d{4}-\d{2}$/;
 const TIME_OR_ISO_RE = /^(\d{2}:\d{2}(:\d{2})?|\d{4}-\d{2}-\d{2}T.+)$/;
 
+export const ATTENDANCE_STATUSES = ['PRESENT', 'ABSENT', 'LATE', 'HALF_DAY', 'ON_LEAVE'];
+
 function isValidCalendarDate(dateStr) {
   if (!DATE_RE.test(dateStr)) return false;
   const [y, m, d] = dateStr.split('-').map(Number);
@@ -36,8 +38,8 @@ export const markAttendanceSchema = z
   .object({
     userId: z.coerce.number().int().positive('Valid staff member ID is required.'),
     date: dateStrSchema.optional(),
-    status: z.enum(['PRESENT', 'ABSENT'], {
-      required_error: 'Status must be PRESENT or ABSENT.',
+    status: z.enum(ATTENDANCE_STATUSES, {
+      required_error: 'Status must be PRESENT, ABSENT, LATE, HALF_DAY, or ON_LEAVE.',
     }),
     checkInAt: optionalTimeOrIso,
     checkOutAt: optionalTimeOrIso,
@@ -62,7 +64,7 @@ export const checkOutSchema = z
 
 export const correctAttendanceSchema = z
   .object({
-    status: z.enum(['PRESENT', 'ABSENT']).optional(),
+    status: z.enum(ATTENDANCE_STATUSES).optional(),
     checkInAt: optionalTimeOrIso,
     checkOutAt: optionalTimeOrIso,
     reason: z
@@ -87,7 +89,7 @@ export const attendanceHistoryQuerySchema = z.object({
   date: dateStrSchema.optional(),
   month: monthStrSchema.optional(),
   userId: z.coerce.number().int().positive().optional(),
-  status: z.enum(['PRESENT', 'ABSENT']).optional(),
+  status: z.enum(ATTENDANCE_STATUSES).optional(),
   missingCheckoutOnly: z
     .enum(['true', 'false'])
     .transform((v) => v === 'true')

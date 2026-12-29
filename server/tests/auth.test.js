@@ -1,3 +1,4 @@
+import './helpers/testBootstrap.js';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { after, before, describe, it } from 'node:test';

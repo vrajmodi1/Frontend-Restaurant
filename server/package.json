@@ -17,16 +17,17 @@
     "prisma:studio": "prisma studio --schema=prisma-postgresql/schema.prisma",
     "db:migrate:from-mysql": "node scripts/migrate-mysql-to-postgres.js",
     "db:verify-migration": "node scripts/verify-migration.js",
-    "test": "node --test --test-concurrency=1 tests/auth.test.js tests/menu.test.js tests/tables.test.js tests/orders.test.js tests/kitchen-waiter.test.js tests/billing.test.js tests/billing-timeout.test.js tests/receptionist.test.js tests/owner.test.js tests/session-close-c1-l4.test.js tests/security.test.js",
-    "test:auth": "node --test tests/auth.test.js",
-    "test:menu": "node --test tests/menu.test.js",
-    "test:tables": "node --test tests/tables.test.js",
-    "test:orders": "node --test tests/orders.test.js",
-    "test:kitchen": "node --test tests/kitchen-waiter.test.js",
-    "test:billing": "node --test tests/billing.test.js",
-    "test:receptionist": "node --test tests/receptionist.test.js",
-    "test:owner": "node --test tests/owner.test.js",
-    "test:security": "node --test tests/security.test.js"
+    "test": "node --import ./tests/helpers/testBootstrap.js --test --test-concurrency=1 tests/auth.test.js tests/menu.test.js tests/tables.test.js tests/orders.test.js tests/kitchen-waiter.test.js tests/billing.test.js tests/billing-timeout.test.js tests/receptionist.test.js tests/owner.test.js tests/session-close-c1-l4.test.js tests/security.test.js",
+    "test:auth": "node --import ./tests/helpers/testBootstrap.js --test tests/auth.test.js",
+    "test:menu": "node --import ./tests/helpers/testBootstrap.js --test tests/menu.test.js",
+    "test:tables": "node --import ./tests/helpers/testBootstrap.js --test tests/tables.test.js",
+    "test:orders": "node --import ./tests/helpers/testBootstrap.js --test tests/orders.test.js",
+    "test:kitchen": "node --import ./tests/helpers/testBootstrap.js --test tests/kitchen-waiter.test.js",
+    "test:billing": "node --import ./tests/helpers/testBootstrap.js --test tests/billing.test.js",
+    "test:receptionist": "node --import ./tests/helpers/testBootstrap.js --test tests/receptionist.test.js",
+    "test:owner": "node --import ./tests/helpers/testBootstrap.js --test tests/owner.test.js",
+    "test:security": "node --import ./tests/helpers/testBootstrap.js --test tests/security.test.js",
+    "test:safety": "node --test tests/db-safety-guard.test.js"
   },
   "prisma": {
     "seed": "node prisma/seed.js"

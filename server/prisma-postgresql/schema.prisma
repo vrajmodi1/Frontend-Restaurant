@@ -54,6 +54,9 @@ enum PaymentMethod {
 enum AttendanceStatus {
   PRESENT
   ABSENT
+  LATE
+  HALF_DAY
+  ON_LEAVE
 }
 
 enum EmploymentStatus {

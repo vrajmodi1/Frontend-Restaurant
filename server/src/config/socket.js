@@ -2,7 +2,7 @@ import { Server } from 'socket.io';
 import prisma from './db.js';
 import { env } from './env.js';
 import { sha256Hex } from '../utils/crypto.js';
-import { verifyAccessToken } from '../utils/tokens.js';
+import { isSessionIdleExpired, verifyAccessToken } from '../utils/tokens.js';
 
 /**
  * Initialize Socket.IO with strict server-side authentication & room scoping.
@@ -35,6 +35,9 @@ export function initSocketServer(httpServer) {
       if (staffToken && typeof staffToken === 'string') {
         const payload = verifyAccessToken(staffToken);
         const userId = Number(payload.sub);
+        if (!Number.isInteger(userId) || userId <= 0) {
+          return next(new Error('UNAUTHORIZED'));
+        }
         const user = await prisma.user.findUnique({ where: { id: userId } });
         if (!user || !user.active || (user.employmentStatus && user.employmentStatus !== 'ACTIVE') || (user.lockedUntil && user.lockedUntil > new Date())) {
           return next(new Error('UNAUTHORIZED'));
@@ -48,9 +51,13 @@ export function initSocketServer(httpServer) {
               revokedAt: null,
               expiresAt: { gt: new Date() },
             },
+            orderBy: { lastActivityAt: 'desc' },
           });
           if (!liveToken) {
             return next(new Error('SESSION_REVOKED'));
+          }
+          if (isSessionIdleExpired(liveToken.lastActivityAt)) {
+            return next(new Error('SESSION_IDLE_EXPIRED'));
           }
         }
 

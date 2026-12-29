@@ -1,3 +1,4 @@
+import './helpers/testBootstrap.js';
 import assert from 'node:assert/strict';
 import { after, describe, it } from 'node:test';
 import request from 'supertest';

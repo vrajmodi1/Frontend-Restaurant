@@ -456,7 +456,10 @@ exports.PaymentMethod = exports.$Enums.PaymentMethod = {
 
 exports.AttendanceStatus = exports.$Enums.AttendanceStatus = {
   PRESENT: 'PRESENT',
-  ABSENT: 'ABSENT'
+  ABSENT: 'ABSENT',
+  LATE: 'LATE',
+  HALF_DAY: 'HALF_DAY',
+  ON_LEAVE: 'ON_LEAVE'
 };
 
 exports.IngredientUnit = exports.$Enums.IngredientUnit = {
