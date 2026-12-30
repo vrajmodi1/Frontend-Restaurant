@@ -1,16 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import VegBadge from '../components/VegBadge.jsx';
 import AmbientBackdrop from '../components/customer/AmbientBackdrop.jsx';
 import GuestBillSection from '../components/customer/GuestBillSection.jsx';
 import GuestModal from '../components/customer/GuestModal.jsx';
 import GuestOrderCard from '../components/customer/GuestOrderCard.jsx';
 import { BRAND_ASSETS } from '../constants/brandAssets.js';
+import { guestFetch } from '../utils/api.js';
 import { formatInr } from '../utils/formatters.js';
-import { guestApiFetch, guestDownloadReceipt } from '../utils/guestApi.js';
 import { createGuestSocket } from '../utils/socket.js';
 
-const storageKeyForQr = (qrToken) => `sc_guest_session_${(qrToken || '').slice(0, 12)}`;
 const cartKeyForQr = (qrToken) => `sc_guest_cart_${(qrToken || '').slice(0, 12)}`;
 
 const CATEGORY_THUMBS = {
@@ -45,15 +44,6 @@ function estimateCartTotals(cartItems, gstRateStr) {
 
 export default function GuestOrderingPage() {
   const { qrToken } = useParams();
-  const navigate = useNavigate();
-
-  const [sessionToken] = useState(() => {
-    try {
-      return sessionStorage.getItem(storageKeyForQr(qrToken)) || '';
-    } catch {
-      return '';
-    }
-  });
 
   const [activeTab, setActiveTab] = useState('menu'); // 'menu' | 'orders' | 'bill'
   const [cartOpen, setCartOpen] = useState(false);
@@ -89,6 +79,7 @@ export default function GuestOrderingPage() {
   });
   const [orderNotes, setOrderNotes] = useState('');
   const [placingOrder, setPlacingOrder] = useState(false);
+  const [cartError, setCartError] = useState('');
   const idempotencyKeyRef = useRef(generateIdempotencyKey());
 
   // Order tracking state
@@ -101,6 +92,7 @@ export default function GuestOrderingPage() {
   // Bill, receipt & feedback state
   const [billData, setBillData] = useState({ bill: null, serviceChargeRate: '0.00' });
   const [billLoading, setBillLoading] = useState(false);
+  const [actionBusy, setActionBusy] = useState(null); // 'call-waiter' | 'request-bill' | 'service-charge' | 'receipt'
   const [feedbackRating, setFeedbackRating] = useState(5);
   const [feedbackComment, setFeedbackComment] = useState('');
   const [feedbackBusy, setFeedbackBusy] = useState(false);
@@ -131,39 +123,35 @@ export default function GuestOrderingPage() {
     return () => clearTimeout(t);
   }, [searchInput]);
 
-  // Redirect if no session token
-  useEffect(() => {
-    if (!sessionToken) {
-      navigate(`/t/${encodeURIComponent(qrToken || '')}`, { replace: true });
-    }
-  }, [sessionToken, qrToken, navigate]);
+  const handleUnauthorized = useCallback((message) => {
+    guestFetch('/api/sessions/clear-cookie', { method: 'POST' }).catch(() => {});
+    setSessionError(message || 'Your session is no longer active.');
+  }, []);
 
-  const fetchBootstrap = useCallback(async () => {
-    if (!sessionToken) return;
+  const loadBootstrap = useCallback(async () => {
     try {
-      const data = await guestApiFetch('/api/orders/guest/menu', sessionToken);
-      setRestaurant(data.restaurant);
-      setSession(data.session);
-      setCategories(data.categories || []);
-      setFeatured(data.featured || []);
-    } catch (err) {
-      if (err.status === 401) {
-        try {
-          sessionStorage.removeItem(storageKeyForQr(qrToken));
-        } catch {
-          // ignore
+      const res = await guestFetch('/api/orders/guest/menu');
+      const data = await res.json();
+      if (!res.ok) {
+        if (res.status === 401) {
+          handleUnauthorized(data?.error?.message);
+          return;
         }
-        setSessionError(err.message || 'Your session is no longer active.');
+        setNotice({ type: 'error', text: data?.error?.message || 'Unable to load menu.' });
       } else {
-        setNotice({ type: 'error', text: err.message || 'Unable to load menu.' });
+        setRestaurant(data.restaurant);
+        setSession(data.session);
+        setCategories(data.categories || []);
+        setFeatured(data.featured || []);
       }
+    } catch {
+      setNotice({ type: 'error', text: 'Network error loading menu.' });
     } finally {
       setBootstrapLoading(false);
     }
-  }, [sessionToken, qrToken]);
+  }, [handleUnauthorized]);
 
-  const fetchMenuItems = useCallback(async () => {
-    if (!sessionToken || sessionError) return;
+  const loadMenuItems = useCallback(async () => {
     try {
       const [sortBy, sortOrder] = sortOption.split('-');
       const params = new URLSearchParams();
@@ -179,105 +167,95 @@ export default function GuestOrderingPage() {
         params.set('maxPrice', maxPrice.trim());
       }
 
-      const data = await guestApiFetch(
-        `/api/orders/guest/menu/items?${params.toString()}`,
-        sessionToken
-      );
-      setItems(data.items || []);
+      const res = await guestFetch(`/api/orders/guest/menu/items?${params.toString()}`);
+      const data = await res.json();
+      if (res.ok) setItems(data.items || []);
     } catch {
       setNotice({ type: 'error', text: 'Unable to load dishes.' });
     } finally {
       setMenuLoading(false);
     }
-  }, [
-    sessionToken,
-    sessionError,
-    sortOption,
-    debouncedSearch,
-    categoryFilter,
-    dietFilter,
-    availableOnly,
-    maxPrice,
-  ]);
+  }, [sortOption, debouncedSearch, categoryFilter, dietFilter, availableOnly, maxPrice]);
 
-  const fetchOrders = useCallback(async () => {
-    if (!sessionToken || sessionError) return;
+  const loadOrders = useCallback(async () => {
     try {
-      const data = await guestApiFetch('/api/orders/guest', sessionToken);
-      setOrders(data.orders || []);
-      setOrdersSummary(data.summary || null);
-    } catch (err) {
-      if (err.status === 401) {
-        setSessionError(err.message || 'Session ended.');
+      const res = await guestFetch('/api/orders/guest');
+      const data = await res.json();
+      if (!res.ok) {
+        if (res.status === 401) {
+          handleUnauthorized(data?.error?.message);
+          return;
+        }
+      } else {
+        setOrders(data.orders || []);
+        setOrdersSummary(data.summary || null);
       }
+    } catch {
+      // ignore transient poll failure
     } finally {
       setOrdersLoading(false);
     }
-  }, [sessionToken, sessionError]);
+  }, [handleUnauthorized]);
 
-  const fetchBill = useCallback(async () => {
-    if (!sessionToken) return;
+  const loadBill = useCallback(async () => {
     try {
-      const data = await guestApiFetch('/api/bills/guest', sessionToken);
-      setBillData({
-        bill: data.bill || null,
-        serviceChargeRate: String(data.serviceChargeRate || '0.00'),
-      });
+      const res = await guestFetch('/api/bills/guest');
+      const data = await res.json();
+      if (res.ok) {
+        setBillData({
+          bill: data.bill || null,
+          serviceChargeRate: String(data.serviceChargeRate || '0.00'),
+        });
+      }
     } catch {
-      // keep existing state
+      // ignore
     } finally {
       setBillLoading(false);
     }
-  }, [sessionToken]);
+  }, []);
 
   useEffect(() => {
-    void Promise.resolve().then(() => fetchBootstrap());
-  }, [fetchBootstrap]);
+    loadBootstrap();
+  }, [loadBootstrap]);
 
   useEffect(() => {
-    void Promise.resolve().then(() => fetchMenuItems());
-  }, [fetchMenuItems]);
+    if (!sessionError) loadMenuItems();
+  }, [sessionError, loadMenuItems]);
 
   useEffect(() => {
-    void Promise.resolve().then(() => fetchOrders());
-  }, [fetchOrders]);
+    if (!sessionError) loadOrders();
+  }, [sessionError, loadOrders]);
 
   useEffect(() => {
-    void Promise.resolve().then(() => fetchBill());
-  }, [fetchBill]);
+    if (!sessionError) loadBill();
+  }, [sessionError, loadBill]);
 
-  // Live Socket.IO updates + reconnect resync
+  // Live Socket.IO updates via single-use ticket + reconnect resync
   useEffect(() => {
-    if (!sessionToken || sessionError) return undefined;
-    const socket = createGuestSocket(sessionToken);
+    if (sessionError) return undefined;
+    const socket = createGuestSocket();
 
     socket.on('connect', () => {
       setLiveConnected(true);
-      void fetchOrders();
-      void fetchMenuItems();
-      void fetchBill();
+      loadOrders();
+      loadMenuItems();
+      loadBill();
     });
     socket.on('disconnect', () => setLiveConnected(false));
 
-    socket.on('order:created', () => {
-      void fetchOrders();
-    });
+    socket.on('order:created', () => loadOrders());
     socket.on('order:approved', (evt) => {
       setNotice({
         type: 'success',
         text: `Order ${evt.orderNumber} approved and sent to the kitchen!`,
       });
-      void fetchOrders();
+      loadOrders();
     });
-    socket.on('order:status_changed', () => {
-      void fetchOrders();
-    });
-    socket.on('order:cancelled', () => {
-      void fetchOrders();
-    });
+    socket.on('order:status_changed', () => loadOrders());
+    socket.on('order:cancelled', () => loadOrders());
     socket.on('bill:generated', (evt) => {
       setNotice({ type: 'success', text: `Your bill ${evt.billNumber} is ready!` });
-      void fetchBill();
+      loadBill();
       setActiveTab('bill');
     });
     socket.on('bill:paid', (evt) => {
@@ -285,20 +263,19 @@ export default function GuestOrderingPage() {
         type: 'success',
         text: `Payment confirmed for ${evt.billNumber}! You can now download your receipt and leave feedback.`,
       });
-      void fetchBill();
+      loadBill();
     });
-    socket.on('payment:received', () => {
-      void fetchBill();
-    });
+    socket.on('payment:received', () => loadBill());
     socket.on('menu:availability', () => {
-      void fetchMenuItems();
-      void fetchBootstrap();
+      loadMenuItems();
+      loadBootstrap();
     });
     socket.on('waiter:assigned', (evt) => {
       setSession((prev) => (prev ? { ...prev, waiterName: evt.waiterName } : prev));
     });
     socket.on('session:closed', () => {
-      void fetchBill();
+      guestFetch('/api/sessions/clear-cookie', { method: 'POST' }).catch(() => {});
+      loadBill();
       setNotice({
         type: 'success',
         text: 'Your table session has ended. Thank you for dining with us!',
@@ -309,7 +286,7 @@ export default function GuestOrderingPage() {
     return () => {
       socket.disconnect();
     };
-  }, [sessionToken, sessionError, fetchOrders, fetchMenuItems, fetchBootstrap, fetchBill]);
+  }, [sessionError, loadOrders, loadMenuItems, loadBootstrap, loadBill]);
 
   // ---------------- Cart Actions ----------------
 
@@ -362,6 +339,7 @@ export default function GuestOrderingPage() {
   function confirmClearCart() {
     setCart([]);
     setOrderNotes('');
+    setCartError('');
     idempotencyKeyRef.current = generateIdempotencyKey();
     setClearConfirmOpen(false);
     setNotice({ type: 'success', text: 'Cart cleared.' });
@@ -370,7 +348,9 @@ export default function GuestOrderingPage() {
   async function handlePlaceOrder() {
     if (cart.length === 0 || placingOrder) return;
     setPlacingOrder(true);
+    setCartError('');
     setNotice({ type: '', text: '' });
+    let shouldRefreshMenu = false;
     try {
       const payload = {
         items: cart.map((it) => ({
@@ -381,14 +361,28 @@ export default function GuestOrderingPage() {
         notes: orderNotes.trim() || null,
         idempotencyKey: idempotencyKeyRef.current,
       };
-      const data = await guestApiFetch('/api/orders/guest', sessionToken, {
+      const res = await guestFetch('/api/orders/guest', {
         method: 'POST',
         headers: { 'Idempotency-Key': idempotencyKeyRef.current },
         body: JSON.stringify(payload),
       });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        const msg = data?.error?.message || 'Unable to place order. Please try again.';
+        if (res.status === 401) {
+          handleUnauthorized(msg);
+          setCartOpen(false);
+        } else {
+          // Keep idempotencyKeyRef unchanged so retrying the exact same cart never duplicates.
+          setCartError(msg);
+          shouldRefreshMenu = res.status === 409 && data?.error?.code === 'MENU_ITEM_UNAVAILABLE';
+        }
+        return;
+      }
 
       setCart([]);
       setOrderNotes('');
+      setCartError('');
       setCartOpen(false);
       idempotencyKeyRef.current = generateIdempotencyKey();
       setActiveTab('orders');
@@ -399,16 +393,17 @@ export default function GuestOrderingPage() {
             ? `Order ${data.order.orderNumber} placed! Waiting for staff approval.`
             : `Order ${data.order.orderNumber} sent straight to the kitchen!`,
       });
-      await fetchOrders();
+      loadOrders();
     } catch (err) {
-      if (err.status === 401) {
-        setSessionError(err.message || 'Your session has closed.');
-      } else {
-        setNotice({ type: 'error', text: err.message || 'Unable to place order.' });
-        await fetchMenuItems();
-      }
+      const msg = err?.isTimeout
+        ? 'Order request timed out. Please check "My Orders" before retrying — retrying is safe and will not create a duplicate order.'
+        : 'Network error placing order. Please check your connection and try again — retrying will not create a duplicate order.';
+      setCartError(msg);
     } finally {
       setPlacingOrder(false);
+      if (shouldRefreshMenu) {
+        loadMenuItems();
+      }
     }
   }
 
@@ -417,81 +412,134 @@ export default function GuestOrderingPage() {
     if (!cancelModal.order || cancelModal.reason.trim().length < 3) return;
     setCancelBusy(true);
     try {
-      const data = await guestApiFetch(
-        `/api/orders/guest/${cancelModal.order.id}/cancel`,
-        sessionToken,
-        {
-          method: 'POST',
-          body: JSON.stringify({ reason: cancelModal.reason.trim() }),
-        }
-      );
-      setNotice({ type: 'success', text: `Order ${data.order.orderNumber} cancelled.` });
+      const res = await guestFetch(`/api/orders/guest/${cancelModal.order.id}/cancel`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: cancelModal.reason.trim() }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setNotice({ type: 'error', text: data?.error?.message || 'Unable to cancel order.' });
+      } else {
+        setNotice({ type: 'success', text: `Order ${data.order.orderNumber} cancelled.` });
+      }
       setCancelModal({ open: false, order: null, reason: '' });
-      await fetchOrders();
-    } catch (err) {
-      setNotice({ type: 'error', text: err.message || 'Unable to cancel order.' });
-      setCancelModal({ open: false, order: null, reason: '' });
+      await loadOrders();
+    } catch {
+      setNotice({ type: 'error', text: 'Network error cancelling order.' });
     } finally {
       setCancelBusy(false);
     }
   }
 
   async function handleCallWaiter() {
+    if (actionBusy) return;
+    setActionBusy('call-waiter');
     try {
-      const data = await guestApiFetch('/api/sessions/current/call-waiter', sessionToken, {
+      const res = await guestFetch('/api/sessions/current/call-waiter', {
         method: 'POST',
         body: JSON.stringify({}),
       });
-      setNotice({
-        type: 'success',
-        text: data.waiterName
-          ? `${data.waiterName} has been alerted and will be right with you!`
-          : 'Our staff has been alerted and will assist you shortly!',
-      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setNotice({ type: 'error', text: data?.error?.message || 'Unable to call waiter.' });
+      } else {
+        setNotice({
+          type: 'success',
+          text: data.waiterName
+            ? `${data.waiterName} has been alerted and will be right with you!`
+            : 'Our staff has been alerted and will assist you shortly!',
+        });
+      }
     } catch (err) {
-      setNotice({ type: 'error', text: err.message || 'Unable to call waiter.' });
+      setNotice({
+        type: 'error',
+        text: err?.isTimeout ? err.message : 'Network error calling waiter.',
+      });
+    } finally {
+      setActionBusy(null);
     }
   }
 
   async function handleRequestBill() {
+    if (actionBusy) return;
+    setActionBusy('request-bill');
     try {
-      await guestApiFetch('/api/sessions/current/request-bill', sessionToken, { method: 'POST' });
-      setSession((prev) => (prev ? { ...prev, status: 'BILL_REQUESTED' } : prev));
-      setNotice({ type: 'success', text: 'Bill requested! Your waiter has been notified.' });
-      await fetchBill();
+      const res = await guestFetch('/api/sessions/current/request-bill', { method: 'POST' });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setNotice({ type: 'error', text: data?.error?.message || 'Unable to request bill.' });
+      } else {
+        setSession((prev) => (prev ? { ...prev, status: 'BILL_REQUESTED' } : prev));
+        setNotice({ type: 'success', text: 'Bill requested! Your waiter has been notified.' });
+        loadBill();
+      }
     } catch (err) {
-      setNotice({ type: 'error', text: err.message || 'Unable to request bill.' });
+      setNotice({
+        type: 'error',
+        text: err?.isTimeout ? err.message : 'Network error requesting bill.',
+      });
+    } finally {
+      setActionBusy(null);
     }
   }
 
   async function handleServiceChargeConsent(accepted) {
+    if (actionBusy) return;
+    setActionBusy('service-charge');
     try {
-      const data = await guestApiFetch('/api/bills/guest/service-charge', sessionToken, {
+      const res = await guestFetch('/api/bills/guest/service-charge', {
         method: 'POST',
         body: JSON.stringify({ accepted }),
       });
-      setBillData((prev) => ({ ...prev, bill: data.bill }));
-      setNotice({
-        type: 'success',
-        text: accepted ? 'Service charge added with your consent.' : 'Service charge removed.',
-      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setNotice({
+          type: 'error',
+          text: data?.error?.message || 'Unable to update service charge preference.',
+        });
+      } else {
+        setBillData((prev) => ({ ...prev, bill: data.bill }));
+        setNotice({
+          type: 'success',
+          text: accepted ? 'Service charge added with your consent.' : 'Service charge removed.',
+        });
+      }
     } catch (err) {
       setNotice({
         type: 'error',
-        text: err.message || 'Unable to update service charge preference.',
+        text: err?.isTimeout ? err.message : 'Network error updating preference.',
       });
+    } finally {
+      setActionBusy(null);
     }
   }
 
   async function handleDownloadGuestReceipt() {
+    if (actionBusy) return;
+    setActionBusy('receipt');
     try {
-      await guestDownloadReceipt(
-        '/api/bills/guest/receipt',
-        sessionToken,
-        `${billData.bill?.billNumber || 'receipt'}.pdf`
-      );
+      const res = await guestFetch('/api/bills/guest/receipt');
+      if (!res.ok) {
+        const err = await res.json().catch(() => null);
+        setNotice({ type: 'error', text: err?.error?.message || 'Receipt is not available yet.' });
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${billData.bill?.billNumber || 'receipt'}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (err) {
-      setNotice({ type: 'error', text: err.message || 'Failed to download receipt PDF.' });
+      setNotice({
+        type: 'error',
+        text: err?.isTimeout ? err.message : 'Failed to download receipt PDF.',
+      });
+    } finally {
+      setActionBusy(null);
     }
   }
 
@@ -500,20 +548,27 @@ export default function GuestOrderingPage() {
     setFeedbackBusy(true);
     setFeedbackError('');
     try {
-      await guestApiFetch('/api/feedback/guest', sessionToken, {
+      const res = await guestFetch('/api/feedback/guest', {
         method: 'POST',
         body: JSON.stringify({
           rating: feedbackRating,
           comment: feedbackComment.trim() || null,
         }),
       });
-      setBillData((prev) => ({
-        ...prev,
-        bill: prev.bill ? { ...prev.bill, feedbackSubmitted: true } : prev.bill,
-      }));
-      setNotice({ type: 'success', text: 'Thank you for your feedback!' });
-    } catch (err) {
-      const msg = err.message || 'Unable to submit feedback.';
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        const msg = data?.error?.message || 'Unable to submit feedback.';
+        setFeedbackError(msg);
+        setNotice({ type: 'error', text: msg });
+      } else {
+        setBillData((prev) => ({
+          ...prev,
+          bill: prev.bill ? { ...prev.bill, feedbackSubmitted: true } : prev.bill,
+        }));
+        setNotice({ type: 'success', text: 'Thank you for your feedback!' });
+      }
+    } catch {
+      const msg = 'Network error submitting feedback. Please try again.';
       setFeedbackError(msg);
       setNotice({ type: 'error', text: msg });
     } finally {
@@ -608,10 +663,10 @@ export default function GuestOrderingPage() {
                   setActiveTab(tab.id);
                   if (tab.id === 'orders') {
                     setOrdersLoading(true);
-                    void fetchOrders();
+                    void loadOrders();
                   } else if (tab.id === 'bill') {
                     setBillLoading(true);
-                    void fetchBill();
+                    void loadBill();
                   }
                 }}
                 className={`min-h-11 border-b-2 px-3 py-2.5 text-xs font-semibold tracking-wide transition sm:text-sm ${
@@ -628,18 +683,23 @@ export default function GuestOrderingPage() {
           <div className="flex gap-2 py-1.5">
             <button
               type="button"
+              disabled={actionBusy === 'call-waiter'}
               onClick={handleCallWaiter}
-              className="sc-btn-secondary min-h-9 px-3.5 py-1.5 text-[11px]"
+              className="sc-btn-secondary min-h-9 px-3.5 py-1.5 text-[11px] disabled:opacity-60"
             >
-              Call Waiter
+              {actionBusy === 'call-waiter' ? 'Alerting…' : 'Call Waiter'}
             </button>
             <button
               type="button"
-              disabled={session?.status === 'BILL_REQUESTED'}
+              disabled={session?.status === 'BILL_REQUESTED' || actionBusy === 'request-bill'}
               onClick={handleRequestBill}
-              className="sc-btn-secondary min-h-9 px-3.5 py-1.5 text-[11px]"
+              className="sc-btn-secondary min-h-9 px-3.5 py-1.5 text-[11px] disabled:opacity-60"
             >
-              {session?.status === 'BILL_REQUESTED' ? 'Bill Requested' : 'Request Bill'}
+              {actionBusy === 'request-bill'
+                ? 'Requesting…'
+                : session?.status === 'BILL_REQUESTED'
+                  ? 'Bill Requested'
+                  : 'Request Bill'}
             </button>
           </div>
         </div>
@@ -1227,11 +1287,20 @@ export default function GuestOrderingPage() {
               </p>
             </div>
 
+            {cartError && (
+              <div
+                role="alert"
+                className="mt-3 rounded-xl border border-red-400/45 bg-red-950/75 px-3 py-2 text-xs font-medium text-red-100"
+              >
+                {cartError}
+              </div>
+            )}
+
             <button
               type="button"
               disabled={placingOrder}
               onClick={handlePlaceOrder}
-              className="sc-btn-primary mt-3 min-h-12 w-full py-3"
+              className="sc-btn-primary mt-3 min-h-12 w-full py-3 disabled:opacity-60"
             >
               {placingOrder ? 'Placing Order…' : 'Place Order'}
             </button>

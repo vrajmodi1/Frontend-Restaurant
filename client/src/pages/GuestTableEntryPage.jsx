@@ -4,10 +4,10 @@ import AmbientBackdrop from '../components/customer/AmbientBackdrop.jsx';
 import BrandLogo from '../components/customer/BrandLogo.jsx';
 import GoldSeparator from '../components/customer/GoldSeparator.jsx';
 import { BRAND_ASSETS } from '../constants/brandAssets.js';
-import { apiUrl } from '../utils/config.js';
+import { guestFetch } from '../utils/api.js';
 import { createGuestSocket } from '../utils/socket.js';
 
-const storageKeyForQr = (qrToken) => `sc_guest_session_${qrToken.slice(0, 12)}`;
+const OCCUPIED_MESSAGE = 'This table is occupied. Please ask our staff.';
 
 export default function GuestTableEntryPage() {
   const { qrToken } = useParams();
@@ -22,36 +22,39 @@ export default function GuestTableEntryPage() {
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  // Active session state
-  const [sessionToken, setSessionToken] = useState(() => {
-    try {
-      return sessionStorage.getItem(storageKeyForQr(qrToken || '')) || null;
-    } catch {
-      return null;
-    }
-  });
+  // Active session state (strictly verified via HttpOnly guest_session cookie on server)
   const [activeSession, setActiveSession] = useState(null);
-  const [occupiedNotice, setOccupiedNotice] = useState(false);
+  const [occupiedByOther, setOccupiedByOther] = useState(false);
 
   useEffect(() => {
     const name = qrInfo?.restaurantName || 'Spice Courtyard';
     document.title = `Table Check-In — ${name}`;
   }, [qrInfo]);
 
-  // 1. Automatically validate scanned QR token
+  // 1. Validate scanned QR token (with credentials so server detects matching HttpOnly cookie)
   useEffect(() => {
     let mounted = true;
     async function validate() {
+      setValidating(true);
+      setQrError('');
+      setOccupiedByOther(false);
+      setActiveSession(null);
       try {
-        const res = await fetch(apiUrl(`/api/sessions/qr/${encodeURIComponent(qrToken || '')}`));
+        const res = await guestFetch(`/api/sessions/qr/${encodeURIComponent(qrToken || '')}`);
         const data = await res.json();
         if (!mounted) return;
         if (!res.ok) {
           setQrError(data?.error?.message || 'This QR code is invalid or expired.');
           setQrInfo(null);
         } else {
-          setQrError('');
           setQrInfo(data);
+          if (data.isOwnSession && data.session) {
+            setActiveSession(data.session);
+            setOccupiedByOther(false);
+          } else if (data.status === 'OCCUPIED') {
+            setOccupiedByOther(true);
+            setActiveSession(null);
+          }
         }
       } catch {
         if (mounted) {
@@ -67,45 +70,10 @@ export default function GuestTableEntryPage() {
     };
   }, [qrToken]);
 
-  // 2. If guest already holds a session token in this tab, check its live validity
+  // 2. Subscribe guest to their own session room using a short-lived, single-use socket ticket
   useEffect(() => {
-    if (!sessionToken) return undefined;
-    let mounted = true;
-    async function loadSession() {
-      try {
-        const res = await fetch(apiUrl('/api/sessions/current'), {
-          headers: { 'X-Session-Token': sessionToken },
-        });
-        const data = await res.json();
-        if (!mounted) return;
-        if (!res.ok) {
-          setSessionToken(null);
-          setActiveSession(null);
-          try {
-            sessionStorage.removeItem(storageKeyForQr(qrToken || ''));
-          } catch {
-            // ignore
-          }
-          if (data?.error?.code === 'SESSION_CLOSED') {
-            setQrError('');
-          }
-        } else {
-          setActiveSession(data.session);
-        }
-      } catch {
-        // leave current state
-      }
-    }
-    loadSession();
-    return () => {
-      mounted = false;
-    };
-  }, [sessionToken, qrToken]);
-
-  // 3. Subscribe guest to their own session room for waiter assignment / closure updates
-  useEffect(() => {
-    if (!sessionToken || !activeSession) return undefined;
-    const socket = createGuestSocket(sessionToken);
+    if (!activeSession || occupiedByOther) return undefined;
+    const socket = createGuestSocket();
 
     socket.on('waiter:assigned', (evt) => {
       setActiveSession((prev) =>
@@ -121,19 +89,14 @@ export default function GuestTableEntryPage() {
 
     socket.on('session:closed', () => {
       setActiveSession(null);
-      setSessionToken(null);
-      try {
-        sessionStorage.removeItem(storageKeyForQr(qrToken || ''));
-      } catch {
-        // ignore
-      }
+      guestFetch('/api/sessions/clear-cookie', { method: 'POST' }).catch(() => {});
       setQrError('Your table session has ended. Thank you for dining with us!');
     });
 
     return () => {
       socket.disconnect();
     };
-  }, [sessionToken, activeSession, qrToken]);
+  }, [activeSession, occupiedByOther]);
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -151,9 +114,8 @@ export default function GuestTableEntryPage() {
 
     setSubmitting(true);
     try {
-      const res = await fetch(apiUrl('/api/sessions/open'), {
+      const res = await guestFetch('/api/sessions/open', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           qrToken,
           guestName: guestName.trim(),
@@ -162,22 +124,19 @@ export default function GuestTableEntryPage() {
       });
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 409 && data?.error?.code === 'TABLE_OCCUPIED') {
+          setOccupiedByOther(true);
+          setActiveSession(null);
+          setFormError('');
+          return;
+        }
         setFormError(data?.error?.message || 'Unable to start your table session.');
         return;
       }
 
-      if (data.alreadyOccupied) {
-        setOccupiedNotice(true);
+      if (data.session) {
+        setOccupiedByOther(false);
         setActiveSession(data.session);
-      } else if (data.sessionToken) {
-        setOccupiedNotice(false);
-        setSessionToken(data.sessionToken);
-        setActiveSession(data.session);
-        try {
-          sessionStorage.setItem(storageKeyForQr(qrToken || ''), data.sessionToken);
-        } catch {
-          // ignore
-        }
       }
     } catch {
       setFormError('Network error. Please try again.');
@@ -238,6 +197,31 @@ export default function GuestTableEntryPage() {
                 Visit Home Page
               </Link>
             </div>
+          ) : occupiedByOther ? (
+            <div className="space-y-4 text-center" role="status">
+              <div
+                aria-hidden="true"
+                className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-amber-400/45 bg-amber-950/80 text-lg font-bold text-amber-200"
+              >
+                !
+              </div>
+              <h2 className="font-serif text-3xl font-semibold text-[#F5EFE6]">
+                Table {qrInfo?.tableNumber}
+              </h2>
+              <p className="text-sm font-medium text-[#E8DFD0]">
+                {qrInfo?.message || OCCUPIED_MESSAGE}
+              </p>
+              <p className="rounded-xl border border-[#9F783C]/25 bg-[#090908] px-3.5 py-2.5 text-xs text-[#CFC6B8]">
+                If the previous guests have left or you need assistance, our receptionist can free
+                this table right away.
+              </p>
+              <Link
+                to="/"
+                className="mt-2 inline-flex min-h-11 items-center rounded-full bg-[#D4AF63] px-7 py-2.5 text-xs font-semibold tracking-[0.16em] text-[#090908] uppercase transition hover:bg-[#E6C27A]"
+              >
+                Visit Home Page
+              </Link>
+            </div>
           ) : activeSession ? (
             <div className="space-y-5 text-center">
               <div
@@ -248,20 +232,12 @@ export default function GuestTableEntryPage() {
               </div>
               <div>
                 <h2 className="font-serif text-3xl font-semibold text-[#F5EFE6]">
-                  Table {activeSession.tableNumber} —{' '}
-                  {occupiedNotice ? 'Session Active' : 'Checked In'}
+                  Table {activeSession.tableNumber} — Checked In
                 </h2>
-                {occupiedNotice ? (
-                  <p className="mt-1.5 text-sm text-[#CFC6B8]">
-                    This table currently has an active session in progress. Please ask your waiter
-                    if you need assistance joining this table.
-                  </p>
-                ) : (
-                  <p className="mt-1.5 text-sm text-[#CFC6B8]">
-                    Welcome{activeSession.guestName ? `, ${activeSession.guestName}` : ''}! Your
-                    table session is open.
-                  </p>
-                )}
+                <p className="mt-1.5 text-sm text-[#CFC6B8]">
+                  Welcome back{activeSession.guestName ? `, ${activeSession.guestName}` : ''}! Your
+                  table session is open.
+                </p>
               </div>
 
               <dl className="grid grid-cols-2 gap-3 rounded-2xl border border-[#9F783C]/25 bg-[#090908] p-4 text-left text-xs">
@@ -283,18 +259,12 @@ export default function GuestTableEntryPage() {
                 </p>
               )}
 
-              {sessionToken && !occupiedNotice ? (
-                <Link
-                  to={`/t/${encodeURIComponent(qrToken || '')}/menu`}
-                  className="sc-btn-primary min-h-12 w-full px-5 py-3 shadow-lg"
-                >
-                  Browse Menu &amp; Order →
-                </Link>
-              ) : (
-                <p className="rounded-xl border border-[#9F783C]/25 bg-[#090908] px-3.5 py-2.5 text-xs text-[#CFC6B8]">
-                  Only the guest who opened this table session can place orders from this device.
-                </p>
-              )}
+              <Link
+                to={`/t/${encodeURIComponent(qrToken || '')}/menu`}
+                className="sc-btn-primary min-h-12 w-full px-5 py-3 shadow-lg"
+              >
+                Browse Menu &amp; Order →
+              </Link>
             </div>
           ) : (
             <form onSubmit={handleSubmit} noValidate className="space-y-5">
@@ -307,8 +277,7 @@ export default function GuestTableEntryPage() {
                 </p>
                 <p className="mt-1 text-xs text-[#CFC6B8]">
                   {qrInfo.tableLabel ? `${qrInfo.tableLabel} · ` : ''}
-                  {qrInfo.seats} seats ·{' '}
-                  {qrInfo.status === 'OCCUPIED' ? 'Currently occupied' : 'Available'}
+                  {qrInfo.seats} seats · Available
                 </p>
               </div>
 

@@ -3,10 +3,11 @@ import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import AmbientBackdrop from '../components/customer/AmbientBackdrop.jsx';
 import BrandLogo from '../components/customer/BrandLogo.jsx';
 import LoginSlideshow from '../components/customer/LoginSlideshow.jsx';
+import { DEV_MOCK_ROLES, isDevMockMode } from '../dev/mockConfig.js';
 import { useAuth } from '../context/AuthContext.jsx';
 
 export default function LoginPage() {
-  const { isAuthenticated, loading, login, verifyTwoFactorLogin } = useAuth();
+  const { user, isAuthenticated, loading, isDevMock, securityNotice, login, verifyTwoFactorLogin, loginMockRole } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const requestedFrom = location.state?.from?.pathname;
@@ -35,11 +36,16 @@ export default function LoginPage() {
   const [fieldErrors, setFieldErrors] = useState({});
 
   if (!loading && isAuthenticated) {
-    return <Navigate to="/staff" replace />;
+    const dest =
+      user?.mustEnrollTwoFactor || securityNotice?.type === 'RECOVERY_CODE_USED'
+        ? '/staff/security'
+        : safePostLoginPath;
+    return <Navigate to={dest} replace />;
   }
 
   async function handleLoginSubmit(e) {
     e.preventDefault();
+    if (submitting) return;
     setError('');
     const nextErrors = {};
 
@@ -59,7 +65,7 @@ export default function LoginPage() {
         setChallengeToken(result.challengeToken);
         setChallengeUser(result.previewUser);
         setPassword('');
-      } else if (result.requires2FASetup) {
+      } else if (result.mustEnrollTwoFactor || result.requires2FASetup) {
         navigate('/staff/security', { replace: true });
       } else {
         navigate(safePostLoginPath, { replace: true });
@@ -73,11 +79,13 @@ export default function LoginPage() {
 
   async function handleTwoFactorSubmit(e) {
     e.preventDefault();
+    if (submitting) return;
     setError('');
     setFieldErrors({});
 
     if (useRecovery) {
-      if (!recoveryCode.trim() || recoveryCode.trim().length < 8) {
+      const trimmed = recoveryCode.trim();
+      if (!trimmed || trimmed.length < 8 || trimmed.length > 32) {
         setFieldErrors({ recoveryCode: 'Enter a valid recovery code.' });
         return;
       }
@@ -88,14 +96,32 @@ export default function LoginPage() {
 
     setSubmitting(true);
     try {
-      await verifyTwoFactorLogin({
+      const data = await verifyTwoFactorLogin({
         challengeToken,
         code: useRecovery ? undefined : otpCode.trim(),
         recoveryCode: useRecovery ? recoveryCode.trim() : undefined,
       });
-      navigate(safePostLoginPath, { replace: true });
+      setOtpCode('');
+      setRecoveryCode('');
+      if (data?.usedRecovery || data?.user?.mustEnrollTwoFactor) {
+        navigate('/staff/security', { replace: true });
+      } else {
+        navigate(safePostLoginPath, { replace: true });
+      }
     } catch (err) {
-      setError(err.message || 'Invalid verification code.');
+      if (err?.code === 'CHALLENGE_EXPIRED' || err?.code === 'CHALLENGE_INVALIDATED') {
+        setChallengeToken(null);
+        setChallengeUser(null);
+        setOtpCode('');
+        setRecoveryCode('');
+        setUseRecovery(false);
+        setError(
+          err.message ||
+            'Your two-factor verification session expired or was invalidated. Please sign in again.'
+        );
+      } else {
+        setError(err.message || 'Invalid verification code.');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -218,6 +244,32 @@ export default function LoginPage() {
                 >
                   {submitting ? 'Signing in…' : 'Sign In'}
                 </button>
+
+                {import.meta.env.DEV && isDevMock && isDevMockMode() && (
+                  <div className="mt-4 rounded-xl border border-amber-500/40 bg-amber-950/30 p-3.5">
+                    <p className="text-[11px] font-semibold tracking-wider text-[#D8BD86] uppercase">
+                      Local Dev Mock Mode
+                    </p>
+                    <p className="mt-1 text-xs text-[#D6CEC2]">
+                      Enter the Staff Portal immediately with isolated local mock data (zero live API calls):
+                    </p>
+                    <div className="mt-2.5 grid grid-cols-2 gap-2">
+                      {DEV_MOCK_ROLES.map((role) => (
+                        <button
+                          key={role}
+                          type="button"
+                          onClick={() => {
+                            loginMockRole(role);
+                            navigate(safePostLoginPath, { replace: true });
+                          }}
+                          className="rounded-lg border border-[#9F783C]/50 bg-[#1C1813] px-3 py-1.5 text-xs font-semibold text-[#F0D492] transition hover:border-[#D4AF63] hover:bg-[#2A231A]"
+                        >
+                          Enter as {role}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </form>
             ) : (
               <form onSubmit={handleTwoFactorSubmit} noValidate className="space-y-5">
@@ -225,6 +277,12 @@ export default function LoginPage() {
                   Welcome back{challengeUser?.name ? `, ${challengeUser.name}` : ''}. Enter your{' '}
                   {useRecovery ? 'single-use recovery code' : '6-digit authenticator code'} to
                   finish signing in.
+                  {useRecovery && (
+                    <span className="mt-1 block text-xs text-[#CFC6B8]">
+                      Each recovery code works only once and will be permanently invalidated after
+                      sign-in.
+                    </span>
+                  )}
                 </div>
 
                 {!useRecovery ? (
@@ -261,9 +319,11 @@ export default function LoginPage() {
                     <input
                       id="recoveryCode"
                       type="text"
+                      autoComplete="off"
+                      maxLength={32}
                       value={recoveryCode}
                       onChange={(e) => setRecoveryCode(e.target.value)}
-                      placeholder="XXXXX-XXXXX"
+                      placeholder="XXXXX-XXXXX-XXXXX-XXXXX"
                       className="w-full rounded-xl border border-[#9F783C]/40 bg-[#0C0B0A] px-3.5 py-2.5 text-center font-mono text-sm tracking-wider text-[#F5EFE6] uppercase outline-none placeholder:text-[#8E8271] focus:border-[#D4AF63] focus:ring-2 focus:ring-[#D4AF63]/30"
                     />
                     {fieldErrors.recoveryCode && (

@@ -1,20 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { formatInr } from '../components/DishCard.jsx';
 import StaffLayout from '../components/StaffLayout.jsx';
+import { EmptyState, Modal, SkeletonGrid, StatusBadge, useToast } from '../components/ui/index.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import { apiDownloadBlob, apiFetch, getAccessToken } from '../utils/api.js';
 import { createStaffSocket } from '../utils/socket.js';
-
-const STATUS_BADGE = {
-  AVAILABLE: 'bg-emerald-50 text-emerald-800 border-emerald-200',
-  OCCUPIED: 'bg-amber-50 text-amber-800 border-amber-300',
-  INACTIVE: 'bg-stone-200 text-stone-700 border-stone-300',
-};
 
 const EMPTY_TABLE_FORM = { number: '', label: '', seats: '4' };
 
 export default function TablesManagementPage() {
   const { user } = useAuth();
+  const toast = useToast();
   const canManage = user?.role === 'OWNER' || user?.role === 'RECEPTIONIST';
 
   const [tables, setTables] = useState([]);
@@ -38,14 +35,26 @@ export default function TablesManagementPage() {
   const [tableFormError, setTableFormError] = useState('');
 
   const [qrModal, setQrModal] = useState({ open: false, data: null, loading: false });
+  const [regenConfirm, setRegenConfirm] = useState(null); // tableId
   const [assignModal, setAssignModal] = useState({ open: false, table: null, waiterId: '' });
-  const [closeModal, setCloseModal] = useState({ open: false, table: null, rotateQr: false });
+  const [transferModal, setTransferModal] = useState({ open: false, table: null, targetTableId: '' });
+  const [closeModal, setCloseModal] = useState({
+    open: false,
+    table: null,
+    rotateQr: false,
+    abandoned: false,
+    reason: '',
+  });
   const [rejectModal, setRejectModal] = useState({ open: false, order: null, reason: '' });
   const [statusConfirm, setStatusConfirm] = useState(null); // { table, nextActive }
 
   const showNotice = useCallback((type, text) => {
     setNotice({ type, text });
-  }, []);
+    if (text && toast?.showToast) {
+      const variant = ['success', 'warning', 'error', 'info'].includes(type) ? type : 'info';
+      toast.showToast({ variant, message: text });
+    }
+  }, [toast]);
 
   const loadData = useCallback(async () => {
     try {
@@ -264,22 +273,40 @@ export default function TablesManagementPage() {
     }
   }
 
-  async function handleRegenerateQr(tableId) {
-    if (
-      !window.confirm(
-        'Regenerate QR code? The previously printed QR sticker for this table will immediately stop working.'
-      )
-    ) {
-      return;
-    }
+  async function handleRegenerateQrConfirm() {
+    if (!regenConfirm) return;
+    const tableId = regenConfirm;
     setBusyKey(`regen-${tableId}`);
     try {
       const res = await apiFetch(`/api/tables/${tableId}/qr/regenerate`, { method: 'POST' });
+      setRegenConfirm(null);
       setQrModal({ open: true, data: res.qr, loading: false });
       showNotice('success', `QR code regenerated (v${res.qr.qrVersion}). Previous QR revoked.`);
       await loadData();
     } catch (err) {
       showNotice('error', err.message || 'Failed to regenerate QR code.');
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleTransferTableSubmit(e) {
+    e?.preventDefault?.();
+    if (!transferModal.table?.currentSession || !transferModal.targetTableId) return;
+    setBusyKey('transfer-table');
+    try {
+      const res = await apiFetch(`/api/sessions/${transferModal.table.currentSession.id}/transfer`, {
+        method: 'POST',
+        body: JSON.stringify({ targetTableId: Number(transferModal.targetTableId) }),
+      });
+      showNotice(
+        'success',
+        `Transferred Table ${transferModal.table.number} guest session to Table ${res.toTableNumber}.`
+      );
+      setTransferModal({ open: false, table: null, targetTableId: '' });
+      await loadData();
+    } catch (err) {
+      showNotice('error', err.message || 'Unable to transfer table.');
     } finally {
       setBusyKey(null);
     }
@@ -306,17 +333,30 @@ export default function TablesManagementPage() {
 
   async function handleCloseSessionConfirm() {
     if (!closeModal.table?.currentSession) return;
+    if (closeModal.abandoned && closeModal.reason.trim().length < 5) {
+      showNotice('error', 'Enter a reason (at least 5 characters) to close an abandoned session.');
+      return;
+    }
     setBusyKey('close-session');
     try {
-      await apiFetch(`/api/sessions/${closeModal.table.currentSession.id}/close`, {
+      const res = await apiFetch(`/api/sessions/${closeModal.table.currentSession.id}/close`, {
         method: 'POST',
-        body: JSON.stringify({ rotateQr: closeModal.rotateQr }),
+        body: JSON.stringify({
+          rotateQr: closeModal.rotateQr,
+          ...(closeModal.abandoned
+            ? { abandoned: true, reason: closeModal.reason.trim() }
+            : {}),
+        }),
       });
+      const preservedCount = res?.session?.preservedUnpaidOrderIds?.length || 0;
+      const cancelledCount = res?.session?.cancelledOrderIds?.length || 0;
       showNotice(
         'success',
-        `Session closed for Table ${closeModal.table.number}. Table is now AVAILABLE.`
+        closeModal.abandoned
+          ? `Abandoned session closed for Table ${closeModal.table.number}. Cancelled ${cancelledCount} unstarted order(s); preserved ${preservedCount} unpaid order(s) for Owner review.`
+          : `Session closed for Table ${closeModal.table.number}. Table is now AVAILABLE.`
       );
-      setCloseModal({ open: false, table: null, rotateQr: false });
+      setCloseModal({ open: false, table: null, rotateQr: false, abandoned: false, reason: '' });
       await loadData();
     } catch (err) {
       showNotice('error', err.message || 'Unable to close session.');
@@ -382,7 +422,7 @@ export default function TablesManagementPage() {
             </div>
             <p className="mt-1 text-sm text-stone-600">
               {canManage
-                ? 'Manage dining tables, print secure QR codes, monitor occupancy, and assign present waiters.'
+                ? 'Manage dining tables, print secure QR codes, monitor occupancy, and assign eligible working waiters.'
                 : 'Active tables currently assigned to you.'}
             </p>
           </div>
@@ -526,7 +566,7 @@ export default function TablesManagementPage() {
               <strong className="font-semibold">
                 {pendingCount} occupied table{pendingCount > 1 ? 's require' : ' requires'} a waiter!
               </strong>{' '}
-              No eligible present waiter was available during check-in. Assign manually below.
+              No eligible waiter (PRESENT, LATE, or HALF_DAY, not on approved leave) was available during check-in. Assign manually below.
             </div>
             <button
               type="button"
@@ -596,17 +636,16 @@ export default function TablesManagementPage() {
 
         {/* Table Cards Grid */}
         {loading ? (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {[1, 2, 3, 4, 5, 6].map((n) => (
-              <div key={n} className="h-48 animate-pulse rounded-2xl border border-stone-200 bg-white" />
-            ))}
-          </div>
+          <SkeletonGrid count={6} columns="grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3" itemHeight="h-48" />
         ) : filteredTables.length === 0 ? (
-          <div className="rounded-2xl border border-stone-200 bg-white p-10 text-center text-sm text-stone-500">
-            {canManage
-              ? 'No tables match your current filters.'
-              : 'No guest tables are currently assigned to you.'}
-          </div>
+          <EmptyState
+            title={canManage ? 'No dining tables match filters' : 'No assigned tables yet'}
+            description={
+              canManage
+                ? 'Try clearing filters or add a new dining table.'
+                : 'Occupied tables assigned to you will appear here automatically.'
+            }
+          />
         ) : (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {filteredTables.map((table) => {
@@ -632,13 +671,7 @@ export default function TablesManagementPage() {
                         {table.seats} seats · QR v{table.qrVersion}
                       </p>
                     </div>
-                    <span
-                      className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-                        STATUS_BADGE[table.status] || 'bg-stone-100 text-stone-700'
-                      }`}
-                    >
-                      {table.status}
-                    </span>
+                    <StatusBadge status={table.status} />
                   </div>
 
                   {/* Active Session Details */}
@@ -658,14 +691,19 @@ export default function TablesManagementPage() {
                           </span>
                         )}
                       </p>
-                      <p className="text-stone-500">
-                        Since{' '}
-                        {new Date(s.openedAt).toLocaleTimeString('en-IN', {
-                          timeZone: 'Asia/Kolkata',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </p>
+                      <div className="flex items-center justify-between pt-0.5 text-stone-500">
+                        <span>
+                          Since{' '}
+                          {new Date(s.openedAt).toLocaleTimeString('en-IN', {
+                            timeZone: 'Asia/Kolkata',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                        {s.status === 'BILL_REQUESTED' && (
+                          <StatusBadge status="BILL_REQUESTED" label="Bill Requested" />
+                        )}
+                      </div>
                     </div>
                   ) : (
                     <div className="mt-4 rounded-xl bg-stone-50 p-3 text-xs text-stone-500">
@@ -686,26 +724,56 @@ export default function TablesManagementPage() {
                     )}
 
                     {canManage && s && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setAssignModal({
-                            open: true,
-                            table,
-                            waiterId: s.waiterId ? String(s.waiterId) : '',
-                          })
-                        }
-                        className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAssignModal({
+                              open: true,
+                              table,
+                              waiterId: s.waiterId ? String(s.waiterId) : '',
+                            })
+                          }
+                          className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                        >
+                          {s.waiterId ? 'Reassign' : 'Assign Waiter'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setTransferModal({
+                              open: true,
+                              table,
+                              targetTableId: '',
+                            })
+                          }
+                          className="rounded-lg border border-stone-300 px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100"
+                        >
+                          Move Table
+                        </button>
+                      </>
+                    )}
+
+                    {s && (
+                      <Link
+                        to="/staff/billing"
+                        className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
                       >
-                        {s.waiterId ? 'Reassign' : 'Assign Waiter'}
-                      </button>
+                        Open Billing
+                      </Link>
                     )}
 
                     {s && (
                       <button
                         type="button"
                         onClick={() =>
-                          setCloseModal({ open: true, table, rotateQr: false })
+                          setCloseModal({
+                            open: true,
+                            table,
+                            rotateQr: false,
+                            abandoned: false,
+                            reason: '',
+                          })
                         }
                         className="rounded-lg border border-stone-300 px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-100"
                       >
@@ -746,300 +814,434 @@ export default function TablesManagementPage() {
       </div>
 
       {/* Add/Edit Table Modal */}
-      {tableModal.open && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
-            <h2 className="text-lg font-bold text-stone-900">
-              {tableModal.mode === 'create' ? 'Add Dining Table' : 'Edit Dining Table'}
-            </h2>
-            {tableFormError && (
-              <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
-                {tableFormError}
-              </div>
-            )}
-            <form onSubmit={handleSaveTable} className="mt-4 space-y-4">
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-stone-700">
-                    Table Number *
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={999}
-                    required
-                    value={tableForm.number}
-                    onChange={(e) => setTableForm((f) => ({ ...f, number: e.target.value }))}
-                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm outline-none focus:border-amber-600"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-stone-700">
-                    Capacity (Seats) *
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={30}
-                    required
-                    value={tableForm.seats}
-                    onChange={(e) => setTableForm((f) => ({ ...f, seats: e.target.value }))}
-                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm outline-none focus:border-amber-600"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-stone-700">
-                  Label / Area (optional)
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. Window Corner, Courtyard"
-                  value={tableForm.label}
-                  onChange={(e) => setTableForm((f) => ({ ...f, label: e.target.value }))}
-                  className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm outline-none focus:border-amber-600"
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setTableModal({ open: false, mode: 'create', id: null })}
-                  className="rounded-xl border border-stone-300 px-4 py-2 text-sm font-medium text-stone-700"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={busyKey === 'save-table'}
-                  className="rounded-xl bg-amber-700 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-800 disabled:opacity-60"
-                >
-                  {busyKey === 'save-table' ? 'Saving…' : 'Save Table'}
-                </button>
-              </div>
-            </form>
+      <Modal
+        open={tableModal.open}
+        onClose={() => setTableModal({ open: false, mode: 'create', id: null })}
+        title={tableModal.mode === 'create' ? 'Add Dining Table' : 'Edit Dining Table'}
+        maxWidth="max-w-md"
+        busy={busyKey === 'save-table'}
+      >
+        {tableFormError && (
+          <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+            {tableFormError}
           </div>
-        </div>
-      )}
+        )}
+        <form onSubmit={handleSaveTable} className="space-y-4">
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-stone-700">
+                Table Number *
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={999}
+                required
+                value={tableForm.number}
+                onChange={(e) => setTableForm((f) => ({ ...f, number: e.target.value }))}
+                className="staff-input"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-stone-700">
+                Capacity (Seats) *
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={30}
+                required
+                value={tableForm.seats}
+                onChange={(e) => setTableForm((f) => ({ ...f, seats: e.target.value }))}
+                className="staff-input"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-stone-700">
+              Label / Area (optional)
+            </label>
+            <input
+              type="text"
+              placeholder="e.g. Window Corner, Courtyard"
+              value={tableForm.label}
+              onChange={(e) => setTableForm((f) => ({ ...f, label: e.target.value }))}
+              className="staff-input"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setTableModal({ open: false, mode: 'create', id: null })}
+              className="staff-btn-secondary"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={busyKey === 'save-table'}
+              className="staff-btn-primary"
+            >
+              {busyKey === 'save-table' ? 'Saving…' : 'Save Table'}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       {/* QR Code Preview Modal */}
-      {qrModal.open && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="w-full max-w-sm rounded-2xl bg-white p-6 text-center shadow-xl">
-            {qrModal.loading || !qrModal.data ? (
-              <p className="py-10 text-sm text-stone-500">Generating QR preview…</p>
-            ) : (
-              <>
-                <p className="text-xs font-semibold tracking-wider text-amber-700 uppercase">
-                  {qrModal.data.restaurantName}
-                </p>
-                <h2 className="mt-1 text-xl font-bold text-stone-900">
-                  Table {qrModal.data.tableNumber}
-                </h2>
-                <p className="text-xs text-stone-500">
-                  {qrModal.data.label ? `${qrModal.data.label} · ` : ''}
-                  {qrModal.data.seats} seats · Version {qrModal.data.qrVersion}
-                </p>
-
-                <img
-                  src={qrModal.data.qrDataUrl}
-                  alt={`QR Code for Table ${qrModal.data.tableNumber}`}
-                  className="mx-auto mt-4 h-56 w-56 rounded-xl border border-stone-200 p-2"
-                />
-
-                <p className="mt-3 text-[11px] text-stone-500">
-                  Scan to open guest check-in page. Keep old QR stickers revoked after regeneration.
-                </p>
-
-                <div className="mt-5 flex flex-col gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleDownloadSingleQr(qrModal.data.tableId, qrModal.data.tableNumber)
-                    }
-                    className="w-full rounded-xl bg-amber-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-amber-800"
-                  >
-                    Download Printable QR (SVG)
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busyKey === `regen-${qrModal.data.tableId}`}
-                    onClick={() => handleRegenerateQr(qrModal.data.tableId)}
-                    className="w-full rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-xs font-semibold text-red-700 hover:bg-red-100"
-                  >
-                    Regenerate &amp; Revoke Previous QR
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setQrModal({ open: false, data: null, loading: false })}
-                    className="w-full rounded-xl border border-stone-300 px-4 py-2 text-sm font-medium text-stone-700"
-                  >
-                    Close
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Manual Waiter Assignment Modal */}
-      {assignModal.open && assignModal.table && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
-            <h2 className="text-lg font-bold text-stone-900">
-              Assign Waiter — Table {assignModal.table.number}
-            </h2>
-            <p className="mt-1 text-xs text-stone-500">
-              Only active waiters marked PRESENT today (IST) can be assigned.
+      <Modal
+        open={qrModal.open}
+        onClose={() => setQrModal({ open: false, data: null, loading: false })}
+        title={qrModal.data ? `Table ${qrModal.data.tableNumber} QR Code` : 'Table QR Code'}
+        subtitle={
+          qrModal.data
+            ? `${qrModal.data.restaurantName || 'Spice Courtyard'} · ${qrModal.data.seats} seats · Version ${qrModal.data.qrVersion}`
+            : undefined
+        }
+        maxWidth="max-w-sm"
+      >
+        {qrModal.loading || !qrModal.data ? (
+          <p className="py-10 text-center text-sm text-stone-500">Generating QR preview…</p>
+        ) : (
+          <div className="text-center">
+            <img
+              src={qrModal.data.qrDataUrl}
+              alt={`QR Code for Table ${qrModal.data.tableNumber}`}
+              className="mx-auto h-56 w-56 rounded-xl border border-stone-200 p-2"
+            />
+            <p className="mt-3 text-[11px] text-stone-500">
+              Scan to open guest check-in page. Keep old QR stickers revoked after regeneration.
             </p>
-            {waiters.length === 0 ? (
-              <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-                No waiters are currently marked PRESENT today. Mark waiter attendance before
-                assigning.
-              </div>
-            ) : (
-              <form onSubmit={handleAssignWaiterSubmit} className="mt-4 space-y-4">
-                <select
-                  required
-                  value={assignModal.waiterId}
-                  onChange={(e) => setAssignModal((m) => ({ ...m, waiterId: e.target.value }))}
-                  className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-amber-600"
-                >
-                  <option value="">Select eligible waiter…</option>
-                  {waiters.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {w.name} ({w.openTablesCount} open table{w.openTablesCount === 1 ? '' : 's'})
-                    </option>
-                  ))}
-                </select>
-                <div className="flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setAssignModal({ open: false, table: null, waiterId: '' })}
-                    className="rounded-xl border border-stone-300 px-4 py-2 text-sm font-medium text-stone-700"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={busyKey === 'assign-waiter'}
-                    className="rounded-xl bg-amber-700 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-800"
-                  >
-                    Save Assignment
-                  </button>
-                </div>
-              </form>
-            )}
-            {waiters.length === 0 && (
-              <div className="mt-4 flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => setAssignModal({ open: false, table: null, waiterId: '' })}
-                  className="rounded-xl border border-stone-300 px-4 py-2 text-sm font-medium text-stone-700"
-                >
-                  Close
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Close Session Modal */}
-      {closeModal.open && closeModal.table && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
-            <h2 className="text-lg font-bold text-stone-900">
-              Close Session — Table {closeModal.table.number}?
-            </h2>
-            <p className="mt-2 text-sm text-stone-600">
-              The guest&apos;s session token will expire immediately and Table{' '}
-              {closeModal.table.number} will become AVAILABLE. Historical records are preserved.
-            </p>
-            {canManage && (
-              <label className="mt-4 flex cursor-pointer items-center gap-2 text-xs text-stone-700">
-                <input
-                  type="checkbox"
-                  checked={closeModal.rotateQr}
-                  onChange={(e) => setCloseModal((m) => ({ ...m, rotateQr: e.target.checked }))}
-                  className="h-4 w-4 accent-amber-700"
-                />
-                Also rotate/revoke table QR code after closing
-              </label>
-            )}
-            <div className="mt-5 flex justify-end gap-2">
+            <div className="mt-5 flex flex-col gap-2">
               <button
                 type="button"
-                onClick={() => setCloseModal({ open: false, table: null, rotateQr: false })}
-                className="rounded-xl border border-stone-300 px-4 py-2 text-sm font-medium text-stone-700"
+                onClick={() =>
+                  handleDownloadSingleQr(qrModal.data.tableId, qrModal.data.tableNumber)
+                }
+                className="staff-btn-primary w-full"
               >
-                Cancel
+                Download Printable QR (SVG)
               </button>
               <button
                 type="button"
-                disabled={busyKey === 'close-session'}
-                onClick={handleCloseSessionConfirm}
-                className="rounded-xl bg-amber-700 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-800"
+                disabled={busyKey === `regen-${qrModal.data.tableId}`}
+                onClick={() => setRegenConfirm(qrModal.data.tableId)}
+                className="w-full rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-xs font-semibold text-red-700 hover:bg-red-100"
               >
-                Close Session
+                Regenerate &amp; Revoke Previous QR
+              </button>
+              <button
+                type="button"
+                onClick={() => setQrModal({ open: false, data: null, loading: false })}
+                className="staff-btn-secondary w-full"
+              >
+                Close
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
-      {/* Reject Pending Order Modal */}
-      {rejectModal.open && rejectModal.order && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <form
-            onSubmit={handleRejectOrderSubmit}
-            className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl"
+      {/* Regenerate QR Confirmation Modal */}
+      <Modal
+        open={Boolean(regenConfirm)}
+        onClose={() => setRegenConfirm(null)}
+        title="Regenerate Table QR Code?"
+        maxWidth="max-w-sm"
+        busy={Boolean(busyKey)}
+      >
+        <p className="text-sm text-stone-600">
+          The previously printed QR sticker for this table will immediately stop working. Guests must scan the newly printed QR code.
+        </p>
+        <div className="mt-5 flex justify-end gap-2">
+          <button type="button" onClick={() => setRegenConfirm(null)} className="staff-btn-secondary">
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={Boolean(busyKey)}
+            onClick={handleRegenerateQrConfirm}
+            className="staff-btn-danger"
           >
-            <h2 className="text-lg font-bold text-stone-900">
-              Reject {rejectModal.order.orderNumber}?
-            </h2>
-            <p className="mt-1 text-xs text-stone-500">
-              Provide a reason for rejecting Table {rejectModal.order.tableNumber}&apos;s pending order.
-            </p>
-            <textarea
-              required
-              minLength={3}
-              maxLength={300}
-              rows={3}
-              value={rejectModal.reason}
-              onChange={(e) => setRejectModal((m) => ({ ...m, reason: e.target.value }))}
-              placeholder="Reason (required)"
-              className="mt-3 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm outline-none focus:border-amber-600"
-            />
-            <div className="mt-4 flex justify-end gap-2">
+            Confirm Regenerate
+          </button>
+        </div>
+      </Modal>
+
+      {/* Manual Waiter Assignment Modal */}
+      <Modal
+        open={assignModal.open && Boolean(assignModal.table)}
+        onClose={() => setAssignModal({ open: false, table: null, waiterId: '' })}
+        title={assignModal.table ? `Assign Waiter — Table ${assignModal.table.number}` : 'Assign Waiter'}
+        subtitle="Only active waiters on shift today (PRESENT, LATE, or HALF_DAY) and not on leave can be assigned."
+        maxWidth="max-w-md"
+        busy={busyKey === 'assign-waiter'}
+      >
+        {waiters.length === 0 ? (
+          <>
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+              No eligible waiters are available today (must be marked PRESENT, LATE, or HALF_DAY and not on approved leave). Mark waiter attendance before assigning.
+            </div>
+            <div className="mt-4 flex justify-end">
               <button
                 type="button"
-                onClick={() => setRejectModal({ open: false, order: null, reason: '' })}
-                className="rounded-xl border border-stone-300 px-4 py-2 text-sm font-medium text-stone-700"
+                onClick={() => setAssignModal({ open: false, table: null, waiterId: '' })}
+                className="staff-btn-secondary"
+              >
+                Close
+              </button>
+            </div>
+          </>
+        ) : (
+          <form onSubmit={handleAssignWaiterSubmit} className="space-y-4">
+            <select
+              required
+              aria-label="Select eligible waiter"
+              value={assignModal.waiterId}
+              onChange={(e) => setAssignModal((m) => ({ ...m, waiterId: e.target.value }))}
+              className="staff-select"
+            >
+              <option value="">Select eligible waiter…</option>
+              {waiters.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.name} ({w.openTablesCount} open table{w.openTablesCount === 1 ? '' : 's'})
+                </option>
+              ))}
+            </select>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setAssignModal({ open: false, table: null, waiterId: '' })}
+                className="staff-btn-secondary"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                disabled={busyKey === `reject-${rejectModal.order.id}`}
-                className="rounded-xl bg-red-700 px-4 py-2 text-sm font-semibold text-white hover:bg-red-800 disabled:opacity-60"
+                disabled={busyKey === 'assign-waiter'}
+                className="staff-btn-primary"
               >
-                Confirm Reject
+                Save Assignment
               </button>
             </div>
           </form>
-        </div>
-      )}
+        )}
+      </Modal>
+
+      {/* Transfer / Move Table Modal */}
+      <Modal
+        open={transferModal.open && Boolean(transferModal.table)}
+        onClose={() => setTransferModal({ open: false, table: null, targetTableId: '' })}
+        title={transferModal.table ? `Move Session — Table ${transferModal.table.number}` : 'Move Session'}
+        subtitle="Moves the active guest session, waiter assignment, and orders to another available dining table."
+        maxWidth="max-w-md"
+        busy={busyKey === 'transfer-table'}
+      >
+        <form onSubmit={handleTransferTableSubmit} className="space-y-4">
+          <select
+            required
+            aria-label="Destination table"
+            value={transferModal.targetTableId}
+            onChange={(e) => setTransferModal((m) => ({ ...m, targetTableId: e.target.value }))}
+            className="staff-select"
+          >
+            <option value="">Select available destination table…</option>
+            {tables
+              .filter((t) => t.active && t.status === 'AVAILABLE' && t.id !== transferModal.table?.id)
+              .map((t) => (
+                <option key={t.id} value={t.id}>
+                  Table {t.number}{t.label ? ` (${t.label})` : ''} — {t.seats} seats
+                </option>
+              ))}
+          </select>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setTransferModal({ open: false, table: null, targetTableId: '' })}
+              className="staff-btn-secondary"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={busyKey === 'transfer-table' || !transferModal.targetTableId}
+              className="staff-btn-primary"
+            >
+              Confirm Move
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Close Session Modal */}
+      <Modal
+        open={closeModal.open && Boolean(closeModal.table)}
+        onClose={() =>
+          setCloseModal({ open: false, table: null, rotateQr: false, abandoned: false, reason: '' })
+        }
+        title={closeModal.table ? `Close Session — Table ${closeModal.table.number}?` : 'Close Session'}
+        maxWidth="max-w-md"
+        busy={busyKey === 'close-session'}
+      >
+        {closeModal.table && (
+          <>
+            <p className="text-sm text-stone-600">
+              The guest&apos;s session will end immediately and Table{' '}
+              {closeModal.table.number} will become AVAILABLE. Historical records are preserved.
+            </p>
+            {canManage && (
+              <div className="mt-4 space-y-3">
+                <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+                  <input
+                    type="checkbox"
+                    checked={closeModal.abandoned}
+                    onChange={(e) =>
+                      setCloseModal((m) => ({
+                        ...m,
+                        abandoned: e.target.checked,
+                      }))
+                    }
+                    className="mt-0.5 h-4 w-4 accent-amber-700"
+                  />
+                  <span>
+                    <strong className="block">Close as abandoned session</strong>
+                    Cancels PENDING_APPROVAL / WAITING orders. Any PREPARING, READY, SERVED orders
+                    and PENDING bills are kept intact as unpaid records for the Owner (never counted
+                    as revenue).
+                  </span>
+                </label>
+
+                {closeModal.abandoned && (
+                  <label className="block text-xs">
+                    <span className="font-semibold text-stone-700">
+                      Reason (required, min 5 characters) *
+                    </span>
+                    <textarea
+                      rows={2}
+                      value={closeModal.reason}
+                      onChange={(e) => setCloseModal((m) => ({ ...m, reason: e.target.value }))}
+                      placeholder="e.g. Guest walked out before paying bill"
+                      className="staff-input mt-1"
+                    />
+                  </label>
+                )}
+
+                <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-stone-200 bg-stone-50 p-3 text-xs text-stone-700">
+                  <input
+                    type="checkbox"
+                    checked={closeModal.rotateQr}
+                    onChange={(e) => setCloseModal((m) => ({ ...m, rotateQr: e.target.checked }))}
+                    className="mt-0.5 h-4 w-4 accent-amber-700"
+                  />
+                  <span>
+                    <strong className="block text-stone-800">
+                      Also rotate/revoke table QR code after closing (optional)
+                    </strong>
+                    <span className="text-stone-600">
+                      The closed guest is already locked out without rotating. Only check this if
+                      the QR sticker was copied or misused.
+                    </span>
+                  </span>
+                </label>
+                {closeModal.rotateQr && (
+                  <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-800">
+                    Warning: The current printed QR code for Table {closeModal.table.number} will
+                    stop working immediately. You must reprint and replace it before the next guest
+                    can scan.
+                  </p>
+                )}
+              </div>
+            )}
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setCloseModal({
+                    open: false,
+                    table: null,
+                    rotateQr: false,
+                    abandoned: false,
+                    reason: '',
+                  })
+                }
+                className="staff-btn-secondary"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={
+                  busyKey === 'close-session' ||
+                  (closeModal.abandoned && closeModal.reason.trim().length < 5)
+                }
+                onClick={handleCloseSessionConfirm}
+                className={closeModal.abandoned ? 'staff-btn-danger' : 'staff-btn-primary'}
+              >
+                {closeModal.abandoned ? 'Close Abandoned Session' : 'Close Session'}
+              </button>
+            </div>
+          </>
+        )}
+      </Modal>
+
+      {/* Reject Pending Order Modal */}
+      <Modal
+        open={rejectModal.open && Boolean(rejectModal.order)}
+        onClose={() => setRejectModal({ open: false, order: null, reason: '' })}
+        title={rejectModal.order ? `Reject ${rejectModal.order.orderNumber}?` : 'Reject Order'}
+        subtitle={
+          rejectModal.order
+            ? `Provide a reason for rejecting Table ${rejectModal.order.tableNumber}'s pending order.`
+            : undefined
+        }
+        maxWidth="max-w-sm"
+        busy={busyKey === `reject-${rejectModal.order?.id}`}
+      >
+        <form onSubmit={handleRejectOrderSubmit} className="space-y-4">
+          <textarea
+            required
+            minLength={3}
+            maxLength={300}
+            rows={3}
+            value={rejectModal.reason}
+            onChange={(e) => setRejectModal((m) => ({ ...m, reason: e.target.value }))}
+            placeholder="Reason (required)"
+            className="staff-input"
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setRejectModal({ open: false, order: null, reason: '' })}
+              className="staff-btn-secondary"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={busyKey === `reject-${rejectModal.order?.id}`}
+              className="staff-btn-danger"
+            >
+              Confirm Reject
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       {/* Activate / Deactivate Table Modal */}
-      {statusConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
-            <h2 className="text-lg font-bold text-stone-900">
-              {statusConfirm.nextActive ? 'Activate' : 'Deactivate'} Table{' '}
-              {statusConfirm.table.number}?
-            </h2>
-            <p className="mt-2 text-sm text-stone-600">
+      <Modal
+        open={Boolean(statusConfirm)}
+        onClose={() => setStatusConfirm(null)}
+        title={
+          statusConfirm
+            ? `${statusConfirm.nextActive ? 'Activate' : 'Deactivate'} Table ${statusConfirm.table.number}?`
+            : 'Update Table Status'
+        }
+        maxWidth="max-w-sm"
+        busy={Boolean(busyKey)}
+      >
+        {statusConfirm && (
+          <>
+            <p className="text-sm text-stone-600">
               {statusConfirm.nextActive
                 ? 'This table and its QR code will become active for guests again.'
                 : 'Occupied tables cannot be deactivated. Deactivating preserves all historical sessions and bills.'}
@@ -1048,7 +1250,7 @@ export default function TablesManagementPage() {
               <button
                 type="button"
                 onClick={() => setStatusConfirm(null)}
-                className="rounded-xl border border-stone-300 px-4 py-2 text-sm font-medium text-stone-700"
+                className="staff-btn-secondary"
               >
                 Cancel
               </button>
@@ -1056,18 +1258,14 @@ export default function TablesManagementPage() {
                 type="button"
                 disabled={Boolean(busyKey)}
                 onClick={handleConfirmStatus}
-                className={`rounded-xl px-4 py-2 text-sm font-semibold text-white ${
-                  statusConfirm.nextActive
-                    ? 'bg-emerald-700 hover:bg-emerald-800'
-                    : 'bg-red-700 hover:bg-red-800'
-                }`}
+                className={statusConfirm.nextActive ? 'staff-btn-primary' : 'staff-btn-danger'}
               >
                 {statusConfirm.nextActive ? 'Confirm Activate' : 'Confirm Deactivate'}
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
     </StaffLayout>
   );
 }

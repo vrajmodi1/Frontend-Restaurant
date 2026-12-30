@@ -1,16 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatInr } from '../components/DishCard.jsx';
 import StaffLayout from '../components/StaffLayout.jsx';
+import { EmptyState, Modal, SkeletonGrid, StatusBadge, useToast } from '../components/ui/index.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import { apiDownloadBlob, apiFetch, getAccessToken } from '../utils/api.js';
 import { createStaffSocket } from '../utils/socket.js';
 import { playAlertChime } from '../utils/sound.js';
-
-const BILL_BADGE = {
-  PENDING: 'bg-amber-100 text-amber-900 border-amber-300',
-  PAID: 'bg-emerald-100 text-emerald-800 border-emerald-300',
-  CANCELLED: 'bg-stone-200 text-stone-700 border-stone-300',
-};
 
 function makeIdemKey() {
   return crypto?.randomUUID ? `pay-${crypto.randomUUID()}` : `pay-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
@@ -18,6 +13,7 @@ function makeIdemKey() {
 
 export default function BillingPage() {
   const { user } = useAuth();
+  const { showToast } = useToast();
   const canDiscountAndFeedback = user?.role === 'OWNER' || user?.role === 'RECEPTIONIST';
 
   const [bills, setBills] = useState([]);
@@ -42,9 +38,23 @@ export default function BillingPage() {
   const [payModal, setPayModal] = useState({ open: false, bill: null, amountReceived: '' });
   const [closeModalBill, setCloseModalBill] = useState(null);
   const [modalError, setModalError] = useState('');
-  const payIdemRef = useRef(makeIdemKey());
+  const [refreshing, setRefreshing] = useState(false);
+  // idle | checking | verified_pending | verify_failed
+  const [paymentVerifyState, setPaymentVerifyState] = useState('idle');
+  // Preserve idempotency key per billId so retrying after a timeout/close never records a duplicate payment.
+  const payIdemKeysRef = useRef(new Map());
 
-  const loadData = useCallback(async () => {
+  function getOrCreatePayIdemKey(billId) {
+    let key = payIdemKeysRef.current.get(billId);
+    if (!key) {
+      key = makeIdemKey();
+      payIdemKeysRef.current.set(billId, key);
+    }
+    return key;
+  }
+
+  const loadData = useCallback(async ({ manual = false } = {}) => {
+    if (manual) setRefreshing(true);
     try {
       const [billsRes, restRes, fbRes] = await Promise.all([
         apiFetch('/api/bills?limit=50'),
@@ -64,6 +74,7 @@ export default function BillingPage() {
       setNotice({ type: 'error', text: err.message || 'Unable to load billing data.' });
     } finally {
       setLoading(false);
+      if (manual) setRefreshing(false);
     }
   }, [canDiscountAndFeedback]);
 
@@ -86,14 +97,18 @@ export default function BillingPage() {
 
     socket.on('bill:requested', (evt) => {
       playAlertChime('urgent');
-      setNotice({ type: 'warning', text: `Table ${evt.tableNumber} requested the bill!` });
+      const msg = `Table ${evt.tableNumber} requested the bill!`;
+      setNotice({ type: 'warning', text: msg });
+      showToast({ variant: 'warning', message: msg });
       loadData();
     });
     socket.on('bill:generated', loadData);
     socket.on('payment:received', loadData);
     socket.on('bill:paid', (evt) => {
       playAlertChime('ready');
-      setNotice({ type: 'success', text: `Bill ${evt.billNumber} (Table ${evt.tableNumber}) marked PAID.` });
+      const msg = `Bill ${evt.billNumber} (Table ${evt.tableNumber}) marked PAID.`;
+      setNotice({ type: 'success', text: msg });
+      showToast({ variant: 'success', message: msg });
       loadData();
     });
     socket.on('session:closed', loadData);
@@ -138,33 +153,102 @@ export default function BillingPage() {
     }
   }
 
+  async function verifyBillStatusBeforeRetry(billId) {
+    setPaymentVerifyState('checking');
+    setModalError('Checking whether the payment was already recorded…');
+    try {
+      const statusRes = await apiFetch(`/api/bills/${billId}`);
+      const latestBill = statusRes?.bill;
+      if (latestBill?.status === 'PAID') {
+        payIdemKeysRef.current.delete(billId);
+        setPaymentVerifyState('idle');
+        setModalError('');
+        setPayModal({ open: false, bill: null, amountReceived: '' });
+        setNotice({
+          type: 'success',
+          text: `Bill ${latestBill.billNumber} is already PAID — no duplicate payment was recorded.`,
+        });
+        await loadData();
+        return;
+      }
+      if (latestBill?.status === 'CANCELLED') {
+        payIdemKeysRef.current.delete(billId);
+        setPaymentVerifyState('idle');
+        setModalError('');
+        setPayModal({ open: false, bill: null, amountReceived: '' });
+        setNotice({
+          type: 'warning',
+          text: `Bill ${latestBill.billNumber} has been cancelled.`,
+        });
+        await loadData();
+        return;
+      }
+      setPaymentVerifyState('verified_pending');
+      setModalError(
+        `Verified: Bill ${latestBill?.billNumber || ''} is still PENDING. It is safe to retry cash collection.`
+      );
+    } catch {
+      setPaymentVerifyState('verify_failed');
+      setModalError(
+        'Could not verify the bill status yet. Please click "Check Bill Status" before attempting payment again so no duplicate is recorded.'
+      );
+    }
+  }
+
   async function handleRecordCashSubmit(e) {
     e.preventDefault();
-    if (!payModal.bill) return;
-    setBusyKey(`pay-${payModal.bill.id}`);
+    if (!payModal.bill || busyKey) return;
+    if (paymentVerifyState === 'checking' || paymentVerifyState === 'verify_failed') return;
+
+    const billId = payModal.bill.id;
+    const idemKey = getOrCreatePayIdemKey(billId);
+    setBusyKey(`pay-${billId}`);
     setModalError('');
+    let shouldVerifyAfterUncertainFailure = false;
     try {
-      const res = await apiFetch(`/api/bills/${payModal.bill.id}/pay`, {
+      const res = await apiFetch(`/api/bills/${billId}/pay`, {
         method: 'POST',
-        headers: { 'Idempotency-Key': payIdemRef.current },
+        headers: { 'Idempotency-Key': idemKey },
         body: JSON.stringify({
           method: 'CASH',
           amountReceived: payModal.amountReceived.trim(),
-          idempotencyKey: payIdemRef.current,
+          idempotencyKey: idemKey,
         }),
       });
+      payIdemKeysRef.current.delete(billId);
+      setPaymentVerifyState('idle');
       setNotice({
         type: 'success',
-        text: `Cash payment recorded (${res.payment.referenceNumber}). Change to return: ${formatInr(res.payment.changeReturned)}.`,
+        text: res.duplicate
+          ? `Bill ${res.bill.billNumber} was already paid (${res.payment.referenceNumber}). No duplicate recorded.`
+          : `Cash payment recorded (${res.payment.referenceNumber}). Change to return: ${formatInr(res.payment.changeReturned)}.`,
       });
       setPayModal({ open: false, bill: null, amountReceived: '' });
-      payIdemRef.current = makeIdemKey();
       await loadData();
     } catch (err) {
-      setModalError(err.message || 'Payment failed.');
-      setNotice({ type: 'error', text: err.message || 'Payment failed.' });
+      const isUncertain =
+        Boolean(err?.isTimeout) ||
+        err?.code === 'REQUEST_TIMEOUT' ||
+        err?.code === 'TRANSACTION_TIMEOUT' ||
+        err?.code === 'DATABASE_UNAVAILABLE' ||
+        err?.code === 'DATABASE_POOL_TIMEOUT' ||
+        err?.status === 503 ||
+        err?.status === 504 ||
+        err?.status === 408 ||
+        !err?.status;
+
+      if (isUncertain) {
+        shouldVerifyAfterUncertainFailure = true;
+      } else {
+        setModalError(err.message || 'Payment failed.');
+        setNotice({ type: 'error', text: err.message || 'Payment failed.' });
+      }
     } finally {
       setBusyKey(null);
+    }
+
+    if (shouldVerifyAfterUncertainFailure) {
+      await verifyBillStatusBeforeRetry(billId);
     }
   }
 
@@ -195,11 +279,15 @@ export default function BillingPage() {
   }
 
   async function handleDownloadPdf(bill) {
+    if (busyKey) return;
+    setBusyKey(`pdf-${bill.id}`);
     try {
       await apiDownloadBlob(`/api/bills/${bill.id}/receipt`, `${bill.billNumber}.pdf`);
       setNotice({ type: 'success', text: `Downloaded ${bill.billNumber}.pdf` });
     } catch (err) {
       setNotice({ type: 'error', text: err.message || 'Unable to download receipt.' });
+    } finally {
+      setBusyKey(null);
     }
   }
 
@@ -231,10 +319,11 @@ export default function BillingPage() {
           </div>
           <button
             type="button"
-            onClick={loadData}
-            className="rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm font-medium text-stone-700 hover:bg-stone-100"
+            disabled={refreshing || loading}
+            onClick={() => loadData({ manual: true })}
+            className="rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-sm font-medium text-stone-700 hover:bg-stone-100 disabled:opacity-60"
           >
-            Refresh
+            {refreshing ? 'Refreshing…' : 'Refresh'}
           </button>
         </div>
 
@@ -319,87 +408,90 @@ export default function BillingPage() {
           </section>
         )}
 
-        {/* Bills Table */}
-        <section className="overflow-x-auto rounded-2xl border border-stone-200 bg-white shadow-sm">
-          <table className="w-full min-w-[780px] text-left text-sm">
-            <thead className="border-b border-stone-200 bg-stone-50 text-xs font-semibold text-stone-600 uppercase">
-              <tr>
-                <th className="px-4 py-3">Bill #</th>
-                <th className="px-4 py-3">Table / Guest</th>
-                <th className="px-4 py-3">Subtotal</th>
-                <th className="px-4 py-3">GST (C+S)</th>
-                <th className="px-4 py-3">Total</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-stone-100">
-              {loading ? (
+        {/* Bills List (Responsive mobile cards -> desktop table without duplicate buttons) */}
+        {loading ? (
+          <SkeletonGrid count={4} columns="grid-cols-1 gap-3" itemHeight="h-20" />
+        ) : bills.length === 0 ? (
+          <EmptyState
+            title="No bills generated yet"
+            description="Generated guest bills and payment receipts will appear here."
+          />
+        ) : (
+          <section className="overflow-x-auto rounded-2xl border border-stone-200 bg-white shadow-sm">
+            <table className="w-full text-left text-sm">
+              <thead className="hidden border-b border-stone-200 bg-stone-50 text-xs font-semibold text-stone-600 uppercase md:table-header-group">
                 <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-stone-500">
-                    Loading bills…
-                  </td>
+                  <th className="px-4 py-3">Bill #</th>
+                  <th className="px-4 py-3">Table / Guest</th>
+                  <th className="px-4 py-3">Subtotal</th>
+                  <th className="px-4 py-3">GST (C+S)</th>
+                  <th className="px-4 py-3">Total</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
                 </tr>
-              ) : bills.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-stone-500">
-                    No bills found.
-                  </td>
-                </tr>
-              ) : (
-                bills.map((bill) => (
-                  <tr key={bill.id}>
-                    <td className="px-4 py-3 font-mono text-xs font-semibold text-stone-900">
+              </thead>
+              <tbody className="divide-y divide-stone-100">
+                {bills.map((bill) => (
+                  <tr
+                    key={bill.id}
+                    className="flex flex-col gap-2 px-4 py-4 md:table-row md:px-0 md:py-0"
+                  >
+                    <td className="font-mono text-xs font-semibold text-stone-900 md:px-4 md:py-3">
+                      <span className="mr-2 font-sans text-[11px] font-medium text-stone-400 md:hidden">Bill:</span>
                       {bill.billNumber}
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="md:px-4 md:py-3">
                       <p className="font-medium text-stone-900">Table {bill.tableNumber}</p>
                       <p className="text-xs text-stone-500">{bill.guestName}</p>
                     </td>
-                    <td className="px-4 py-3 text-stone-700">
+                    <td className="text-stone-700 md:px-4 md:py-3">
+                      <span className="mr-1 text-xs text-stone-400 md:hidden">Subtotal:</span>
                       {formatInr(bill.subtotal)}
                       {Number(bill.discount) > 0 && (
                         <p className="text-[10px] text-red-700">−{formatInr(bill.discount)} disc.</p>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-xs text-stone-600">
+                    <td className="text-xs text-stone-600 md:px-4 md:py-3">
+                      <span className="mr-1 text-stone-400 md:hidden">GST:</span>
                       {formatInr(Number(bill.cgst) + Number(bill.sgst))}
                     </td>
-                    <td className="px-4 py-3 font-bold text-stone-900">
+                    <td className="font-bold text-stone-900 md:px-4 md:py-3">
+                      <span className="mr-1 font-normal text-xs text-stone-400 md:hidden">Total:</span>
                       {formatInr(bill.total)}
                     </td>
-                    <td className="px-4 py-3">
-                      <span className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${BILL_BADGE[bill.status]}`}>
-                        {bill.status}
-                      </span>
+                    <td className="md:px-4 md:py-3">
+                      <StatusBadge status={bill.status} />
                     </td>
-                    <td className="px-4 py-3 text-right">
-                      <div className="inline-flex flex-wrap justify-end gap-1.5">
+                    <td className="pt-1 text-left md:px-4 md:py-3 md:pt-3 md:text-right">
+                      <div className="inline-flex flex-wrap justify-start gap-1.5 md:justify-end">
                         {bill.status === 'PENDING' && (
                           <button
                             type="button"
                             onClick={() => {
-                              payIdemRef.current = makeIdemKey();
+                              setModalError('');
+                              setPaymentVerifyState('idle');
+                              getOrCreatePayIdemKey(bill.id);
                               setPayModal({ open: true, bill, amountReceived: String(bill.total) });
                             }}
-                            className="rounded-lg bg-emerald-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-800"
+                            className="rounded-lg bg-emerald-700 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
                           >
                             Collect Cash
                           </button>
                         )}
                         <button
                           type="button"
+                          disabled={busyKey === `pdf-${bill.id}`}
                           onClick={() => handleDownloadPdf(bill)}
-                          className="rounded-lg border border-stone-300 px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-100"
+                          className="rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-100 disabled:opacity-60"
                         >
-                          PDF
+                          {busyKey === `pdf-${bill.id}` ? 'PDF…' : 'PDF'}
                         </button>
                         {bill.status === 'PAID' && bill.sessionStatus !== 'CLOSED' && (
                           <button
                             type="button"
                             disabled={busyKey === `close-${bill.sessionId}`}
                             onClick={() => handleCloseSession(bill)}
-                            className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                            className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
                           >
                             Close Table
                           </button>
@@ -407,11 +499,11 @@ export default function BillingPage() {
                       </div>
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </section>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        )}
 
         {/* Feedback Overview (OWNER & RECEPTIONIST) */}
         {canDiscountAndFeedback && (
@@ -440,21 +532,29 @@ export default function BillingPage() {
       </div>
 
       {/* Generate Bill Modal */}
-      {genModal.open && genModal.req && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <form onSubmit={handleGenerateBillSubmit} className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
-            <h2 className="text-lg font-bold text-stone-900">
-              Generate Bill — Table {genModal.req.tableNumber}
-            </h2>
-            <p className="mt-1 text-xs text-stone-500">
-              Aggregates all SERVED orders ({genModal.req.servedOrderCount}). Unserved &amp; cancelled orders are excluded.
-            </p>
+      <Modal
+        open={genModal.open && Boolean(genModal.req)}
+        onClose={() => {
+          setModalError('');
+          setGenModal({ open: false, req: null, discount: '0.00', discountReason: '', serviceChargeAccepted: false });
+        }}
+        title={genModal.req ? `Generate Bill — Table ${genModal.req.tableNumber}` : 'Generate Bill'}
+        subtitle={
+          genModal.req
+            ? `Aggregates all SERVED orders (${genModal.req.servedOrderCount}). Unserved & cancelled orders are excluded.`
+            : undefined
+        }
+        maxWidth="max-w-md"
+        busy={Boolean(busyKey)}
+      >
+        {genModal.req && (
+          <form onSubmit={handleGenerateBillSubmit}>
             {modalError && (
-              <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-800">
+              <div className="mb-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-800">
                 {modalError}
               </div>
             )}
-            <div className="mt-4 space-y-4">
+            <div className="space-y-4">
               {canDiscountAndFeedback && (
                 <>
                   <div>
@@ -466,7 +566,7 @@ export default function BillingPage() {
                       inputMode="decimal"
                       value={genModal.discount}
                       onChange={(e) => setGenModal((m) => ({ ...m, discount: e.target.value }))}
-                      className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm outline-none focus:border-amber-600"
+                      className="staff-input"
                     />
                   </div>
                   {Number(genModal.discount) > 0 && (
@@ -481,7 +581,7 @@ export default function BillingPage() {
                         value={genModal.discountReason}
                         onChange={(e) => setGenModal((m) => ({ ...m, discountReason: e.target.value }))}
                         placeholder="e.g. Regular guest courtesy discount"
-                        className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm outline-none focus:border-amber-600"
+                        className="staff-input"
                       />
                     </div>
                   )}
@@ -502,25 +602,40 @@ export default function BillingPage() {
             </div>
 
             <div className="mt-5 flex justify-end gap-2">
-              <button type="button" onClick={() => { setModalError(''); setGenModal({ open: false, req: null, discount: '0.00', discountReason: '', serviceChargeAccepted: false }); }} className="rounded-xl border border-stone-300 px-4 py-2 text-sm font-medium text-stone-700">
+              <button
+                type="button"
+                onClick={() => {
+                  setModalError('');
+                  setGenModal({ open: false, req: null, discount: '0.00', discountReason: '', serviceChargeAccepted: false });
+                }}
+                className="staff-btn-secondary"
+              >
                 Cancel
               </button>
-              <button type="submit" disabled={Boolean(busyKey)} className="rounded-xl bg-amber-700 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-800 disabled:opacity-50">
+              <button type="submit" disabled={Boolean(busyKey)} className="staff-btn-primary">
                 {busyKey ? 'Generating…' : 'Generate Bill'}
               </button>
             </div>
           </form>
-        </div>
-      )}
+        )}
+      </Modal>
 
       {/* Record Cash Payment Modal */}
-      {payModal.open && payModal.bill && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <form onSubmit={handleRecordCashSubmit} className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
-            <h2 className="text-lg font-bold text-stone-900">
-              Collect Cash — {payModal.bill.billNumber}
-            </h2>
-            <p className="mt-1 text-sm text-stone-600">
+      <Modal
+        open={payModal.open && Boolean(payModal.bill)}
+        onClose={() => {
+          if (Boolean(busyKey) || paymentVerifyState === 'checking') return;
+          setModalError('');
+          setPaymentVerifyState('idle');
+          setPayModal({ open: false, bill: null, amountReceived: '' });
+        }}
+        title={payModal.bill ? `Collect Cash — ${payModal.bill.billNumber}` : 'Collect Cash'}
+        maxWidth="max-w-sm"
+        busy={Boolean(busyKey) || paymentVerifyState === 'checking'}
+      >
+        {payModal.bill && (
+          <form onSubmit={handleRecordCashSubmit}>
+            <p className="text-sm text-stone-600">
               Table {payModal.bill.tableNumber} · Total Due:{' '}
               <strong className="text-stone-900">{formatInr(payModal.bill.total)}</strong>
             </p>
@@ -539,7 +654,7 @@ export default function BillingPage() {
                 required
                 value={payModal.amountReceived}
                 onChange={(e) => setPayModal((m) => ({ ...m, amountReceived: e.target.value }))}
-                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-base font-semibold outline-none focus:border-emerald-600"
+                className="staff-input text-base font-semibold"
               />
               {changePreview !== null && (
                 <p className={`mt-2 text-xs font-semibold ${changePreview < 0 ? 'text-red-700' : 'text-emerald-700'}`}>
@@ -549,30 +664,64 @@ export default function BillingPage() {
                 </p>
               )}
             </div>
-            <div className="mt-5 flex justify-end gap-2">
-              <button type="button" onClick={() => { setModalError(''); setPayModal({ open: false, bill: null, amountReceived: '' }); }} className="rounded-xl border border-stone-300 px-4 py-2 text-sm font-medium text-stone-700">
+            <div className="mt-5 flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                disabled={Boolean(busyKey) || paymentVerifyState === 'checking'}
+                onClick={() => {
+                  setModalError('');
+                  setPaymentVerifyState('idle');
+                  setPayModal({ open: false, bill: null, amountReceived: '' });
+                }}
+                className="staff-btn-secondary"
+              >
                 Cancel
               </button>
+              {paymentVerifyState === 'verify_failed' && (
+                <button
+                  type="button"
+                  onClick={() => verifyBillStatusBeforeRetry(payModal.bill.id)}
+                  className="rounded-xl border border-amber-400 bg-amber-50 px-4 py-2 text-sm font-semibold text-amber-900 hover:bg-amber-100"
+                >
+                  Check Bill Status
+                </button>
+              )}
               <button
                 type="submit"
-                disabled={Boolean(busyKey) || (changePreview !== null && changePreview < 0)}
+                disabled={
+                  Boolean(busyKey) ||
+                  paymentVerifyState === 'checking' ||
+                  paymentVerifyState === 'verify_failed' ||
+                  (changePreview !== null && changePreview < 0)
+                }
                 className="rounded-xl bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
               >
-                {busyKey ? 'Recording…' : 'Confirm Cash Paid'}
+                {busyKey
+                  ? 'Recording…'
+                  : paymentVerifyState === 'checking'
+                    ? 'Checking Status…'
+                    : 'Confirm Cash Paid'}
               </button>
             </div>
           </form>
-        </div>
-      )}
+        )}
+      </Modal>
 
       {/* Close Table Confirmation Modal (Android Chrome safe) */}
-      {closeModalBill && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
-            <h2 className="text-lg font-bold text-stone-900">
-              Close Table {closeModalBill.tableNumber}?
-            </h2>
-            <p className="mt-2 text-sm text-stone-600">
+      <Modal
+        open={Boolean(closeModalBill)}
+        onClose={() => {
+          if (busyKey) return;
+          setModalError('');
+          setCloseModalBill(null);
+        }}
+        title={closeModalBill ? `Close Table ${closeModalBill.tableNumber}?` : 'Close Table'}
+        maxWidth="max-w-sm"
+        busy={Boolean(busyKey)}
+      >
+        {closeModalBill && (
+          <>
+            <p className="text-sm text-stone-600">
               This closes the guest session for {closeModalBill.billNumber} and marks Table {closeModalBill.tableNumber} as AVAILABLE again. All history is preserved.
             </p>
             {modalError && (
@@ -588,7 +737,7 @@ export default function BillingPage() {
                   setModalError('');
                   setCloseModalBill(null);
                 }}
-                className="rounded-xl border border-stone-300 px-4 py-2 text-sm font-medium text-stone-700"
+                className="staff-btn-secondary"
               >
                 Cancel
               </button>
@@ -596,14 +745,14 @@ export default function BillingPage() {
                 type="button"
                 disabled={Boolean(busyKey)}
                 onClick={confirmCloseSession}
-                className="rounded-xl bg-amber-700 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
+                className="staff-btn-primary"
               >
                 {busyKey ? 'Closing…' : 'Confirm Close'}
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
     </StaffLayout>
   );
 }

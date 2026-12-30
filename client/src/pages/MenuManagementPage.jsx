@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { formatInr } from '../components/DishCard.jsx';
 import StaffLayout from '../components/StaffLayout.jsx';
+import { Modal, useToast } from '../components/ui/index.js';
 import VegBadge from '../components/VegBadge.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 import { apiFetch } from '../utils/api.js';
@@ -18,6 +19,7 @@ const EMPTY_ITEM_FORM = {
 
 export default function MenuManagementPage() {
   const { user } = useAuth();
+  const { showToast } = useToast();
   const canManage = user?.role === 'OWNER' || user?.role === 'RECEPTIONIST';
   const canToggleAvailability = canManage || user?.role === 'CHEF';
 
@@ -68,7 +70,11 @@ export default function MenuManagementPage() {
 
   const showNotice = useCallback((type, text) => {
     setFeedback({ type, text });
-  }, []);
+    if (text && showToast) {
+      const variant = ['success', 'warning', 'error', 'info'].includes(type) ? type : 'info';
+      showToast({ variant, message: text });
+    }
+  }, [showToast]);
 
   const loadCategories = useCallback(async () => {
     setLoadingCategories(true);
@@ -723,211 +729,215 @@ export default function MenuManagementPage() {
       </div>
 
       {/* Category Modal */}
-      {categoryModal.open && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
-            <h2 className="text-lg font-bold text-stone-900">
-              {categoryModal.mode === 'create' ? 'Add Category' : 'Edit Category'}
-            </h2>
-            {categoryError && (
-              <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
-                {categoryError}
-              </div>
-            )}
-            <form onSubmit={handleSaveCategory} className="mt-4 space-y-4">
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-stone-700">Name *</label>
-                <input
-                  type="text"
-                  required
-                  value={categoryForm.name}
-                  onChange={(e) => setCategoryForm((f) => ({ ...f, name: e.target.value }))}
-                  className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm outline-none focus:border-amber-600"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-stone-700">
-                  Description
-                </label>
-                <textarea
-                  rows={3}
-                  value={categoryForm.description}
-                  onChange={(e) => setCategoryForm((f) => ({ ...f, description: e.target.value }))}
-                  className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm outline-none focus:border-amber-600"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-stone-700">
-                  Display Order
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  value={categoryForm.sortOrder}
-                  onChange={(e) => setCategoryForm((f) => ({ ...f, sortOrder: e.target.value }))}
-                  className="w-28 rounded-xl border border-stone-300 px-3 py-2 text-sm outline-none focus:border-amber-600"
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setCategoryModal({ open: false, mode: 'create', id: null })}
-                  className="rounded-xl border border-stone-300 px-4 py-2 text-sm font-medium text-stone-700"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={categorySaving}
-                  className="rounded-xl bg-amber-700 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-800 disabled:opacity-60"
-                >
-                  {categorySaving ? 'Saving…' : 'Save Category'}
-                </button>
-              </div>
-            </form>
+      <Modal
+        open={categoryModal.open}
+        onClose={() => setCategoryModal({ open: false, mode: 'create', id: null })}
+        title={categoryModal.mode === 'create' ? 'Add Category' : 'Edit Category'}
+        maxWidth="max-w-md"
+        busy={categorySaving}
+      >
+        {categoryError && (
+          <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+            {categoryError}
           </div>
-        </div>
-      )}
+        )}
+        <form onSubmit={handleSaveCategory} className="space-y-4">
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-stone-700">Name *</label>
+            <input
+              type="text"
+              required
+              value={categoryForm.name}
+              onChange={(e) => setCategoryForm((f) => ({ ...f, name: e.target.value }))}
+              className="staff-input"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-stone-700">
+              Description
+            </label>
+            <textarea
+              rows={3}
+              value={categoryForm.description}
+              onChange={(e) => setCategoryForm((f) => ({ ...f, description: e.target.value }))}
+              className="staff-input"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-stone-700">
+              Display Order
+            </label>
+            <input
+              type="number"
+              min={0}
+              value={categoryForm.sortOrder}
+              onChange={(e) => setCategoryForm((f) => ({ ...f, sortOrder: e.target.value }))}
+              className="staff-input w-28"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setCategoryModal({ open: false, mode: 'create', id: null })}
+              className="staff-btn-secondary"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={categorySaving}
+              className="staff-btn-primary"
+            >
+              {categorySaving ? 'Saving…' : 'Save Category'}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       {/* Menu Item Modal */}
-      {itemModal.open && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
-            <h2 className="text-lg font-bold text-stone-900">
-              {itemModal.mode === 'create' ? 'Add Menu Item' : 'Edit Menu Item'}
-            </h2>
-            {itemError && (
-              <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
-                {itemError}
-              </div>
-            )}
-            <form onSubmit={handleSaveItem} className="mt-4 space-y-4">
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-stone-700">
-                    Category *
-                  </label>
-                  <select
-                    required
-                    value={itemForm.categoryId}
-                    onChange={(e) => setItemForm((f) => ({ ...f, categoryId: e.target.value }))}
-                    className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-amber-600"
-                  >
-                    <option value="">Select category</option>
-                    {categories
-                      .filter((c) => c.active || String(c.id) === itemForm.categoryId)
-                      .map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-stone-700">
-                    Price (INR) *
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    required
-                    placeholder="280.00"
-                    value={itemForm.price}
-                    onChange={(e) => setItemForm((f) => ({ ...f, price: e.target.value }))}
-                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm outline-none focus:border-amber-600"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-stone-700">
-                  Dish Name *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={itemForm.name}
-                  onChange={(e) => setItemForm((f) => ({ ...f, name: e.target.value }))}
-                  className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm outline-none focus:border-amber-600"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-stone-700">
-                  Description
-                </label>
-                <textarea
-                  rows={2}
-                  value={itemForm.description}
-                  onChange={(e) => setItemForm((f) => ({ ...f, description: e.target.value }))}
-                  className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm outline-none focus:border-amber-600"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-stone-700">
-                  Image URL (optional)
-                </label>
-                <input
-                  type="url"
-                  placeholder="https://..."
-                  value={itemForm.imageUrl}
-                  onChange={(e) => setItemForm((f) => ({ ...f, imageUrl: e.target.value }))}
-                  className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm outline-none focus:border-amber-600"
-                />
-              </div>
-
-              <div className="flex flex-wrap gap-6 pt-1 text-sm">
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={itemForm.isVeg}
-                    onChange={(e) => setItemForm((f) => ({ ...f, isVeg: e.target.checked }))}
-                    className="h-4 w-4 accent-emerald-700"
-                  />
-                  Vegetarian
-                </label>
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={itemForm.available}
-                    onChange={(e) => setItemForm((f) => ({ ...f, available: e.target.checked }))}
-                    className="h-4 w-4 accent-amber-700"
-                  />
-                  Available for ordering
-                </label>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setItemModal({ open: false, mode: 'create', id: null })}
-                  className="rounded-xl border border-stone-300 px-4 py-2 text-sm font-medium text-stone-700"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={itemSaving}
-                  className="rounded-xl bg-amber-700 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-800 disabled:opacity-60"
-                >
-                  {itemSaving ? 'Saving…' : 'Save Item'}
-                </button>
-              </div>
-            </form>
+      <Modal
+        open={itemModal.open}
+        onClose={() => setItemModal({ open: false, mode: 'create', id: null })}
+        title={itemModal.mode === 'create' ? 'Add Menu Item' : 'Edit Menu Item'}
+        maxWidth="max-w-lg"
+        busy={itemSaving}
+      >
+        {itemError && (
+          <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+            {itemError}
           </div>
-        </div>
-      )}
+        )}
+        <form onSubmit={handleSaveItem} className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-stone-700">
+                Category *
+              </label>
+              <select
+                required
+                value={itemForm.categoryId}
+                onChange={(e) => setItemForm((f) => ({ ...f, categoryId: e.target.value }))}
+                className="staff-select"
+              >
+                <option value="">Select category</option>
+                {categories
+                  .filter((c) => c.active || String(c.id) === itemForm.categoryId)
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-stone-700">
+                Price (INR) *
+              </label>
+              <input
+                type="text"
+                inputMode="decimal"
+                required
+                placeholder="280.00"
+                value={itemForm.price}
+                onChange={(e) => setItemForm((f) => ({ ...f, price: e.target.value }))}
+                className="staff-input"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-stone-700">
+              Dish Name *
+            </label>
+            <input
+              type="text"
+              required
+              value={itemForm.name}
+              onChange={(e) => setItemForm((f) => ({ ...f, name: e.target.value }))}
+              className="staff-input"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-stone-700">
+              Description
+            </label>
+            <textarea
+              rows={2}
+              value={itemForm.description}
+              onChange={(e) => setItemForm((f) => ({ ...f, description: e.target.value }))}
+              className="staff-input"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-stone-700">
+              Image URL (optional)
+            </label>
+            <input
+              type="url"
+              placeholder="https://..."
+              value={itemForm.imageUrl}
+              onChange={(e) => setItemForm((f) => ({ ...f, imageUrl: e.target.value }))}
+              className="staff-input"
+            />
+          </div>
+
+          <div className="flex flex-wrap gap-6 pt-1 text-sm">
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={itemForm.isVeg}
+                onChange={(e) => setItemForm((f) => ({ ...f, isVeg: e.target.checked }))}
+                className="h-4 w-4 accent-emerald-700"
+              />
+              Vegetarian
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={itemForm.available}
+                onChange={(e) => setItemForm((f) => ({ ...f, available: e.target.checked }))}
+                className="h-4 w-4 accent-amber-700"
+              />
+              Available for ordering
+            </label>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setItemModal({ open: false, mode: 'create', id: null })}
+              className="staff-btn-secondary"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={itemSaving}
+              className="staff-btn-primary"
+            >
+              {itemSaving ? 'Saving…' : 'Save Item'}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       {/* Confirmation Dialog for Activate / Deactivate */}
-      {confirmAction && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
-            <h2 className="text-lg font-bold text-stone-900">
-              {confirmAction.nextActive ? 'Reactivate' : 'Deactivate'}{' '}
-              {confirmAction.kind === 'category' ? 'Category' : 'Menu Item'}?
-            </h2>
-            <p className="mt-2 text-sm text-stone-600">
+      <Modal
+        open={Boolean(confirmAction)}
+        onClose={() => setConfirmAction(null)}
+        title={
+          confirmAction
+            ? `${confirmAction.nextActive ? 'Reactivate' : 'Deactivate'} ${confirmAction.kind === 'category' ? 'Category' : 'Menu Item'}?`
+            : 'Update Status'
+        }
+        maxWidth="max-w-sm"
+        busy={Boolean(busyId)}
+      >
+        {confirmAction && (
+          <>
+            <p className="text-sm text-stone-600">
               {confirmAction.nextActive
                 ? `"${confirmAction.name}" will become visible on the public menu again.`
                 : `"${confirmAction.name}" will be hidden from the public menu. Historical orders and bills will NOT be altered or deleted.`}
@@ -936,7 +946,7 @@ export default function MenuManagementPage() {
               <button
                 type="button"
                 onClick={() => setConfirmAction(null)}
-                className="rounded-xl border border-stone-300 px-4 py-2 text-sm font-medium text-stone-700"
+                className="staff-btn-secondary"
               >
                 Cancel
               </button>
@@ -944,18 +954,14 @@ export default function MenuManagementPage() {
                 type="button"
                 disabled={Boolean(busyId)}
                 onClick={executeStatusChange}
-                className={`rounded-xl px-4 py-2 text-sm font-semibold text-white ${
-                  confirmAction.nextActive
-                    ? 'bg-emerald-700 hover:bg-emerald-800'
-                    : 'bg-red-700 hover:bg-red-800'
-                }`}
+                className={confirmAction.nextActive ? 'staff-btn-primary' : 'staff-btn-danger'}
               >
                 {confirmAction.nextActive ? 'Confirm Activate' : 'Confirm Deactivate'}
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
     </StaffLayout>
   );
 }

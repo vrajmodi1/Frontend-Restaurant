@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Bar,
@@ -10,7 +10,30 @@ import {
   YAxis,
 } from 'recharts';
 import StaffLayout from '../components/StaffLayout.jsx';
+import { EmptyState, Modal, SkeletonGrid, useToast } from '../components/ui/index.js';
+import AttendanceHistoryPanel from '../components/attendance/AttendanceHistoryPanel.jsx';
+import AttendanceOverviewPanel from '../components/attendance/AttendanceOverviewPanel.jsx';
+import { AttendanceStatusBadge } from '../components/attendance/StatusBadge.jsx';
+import LeaveRequestsTable from '../components/leaves/LeaveRequestsTable.jsx';
+import { useAuth } from '../context/AuthContext.jsx';
+import {
+  approveLeaveRequest,
+  cancelLeaveRequest,
+  checkInStaff,
+  checkOutStaff,
+  correctAttendance,
+  fetchAttendanceHistory,
+  fetchAttendanceSummary,
+  fetchAttendanceToday,
+  fetchLeaves,
+  markAttendance,
+  rejectLeaveRequest,
+} from '../services/attendanceLeaveApi.js';
 import { apiFetch, getAccessToken } from '../utils/api.js';
+import {
+  getCurrentIstMonth,
+  getWaiterEligibilityLabel,
+} from '../utils/attendanceConstants.js';
 import { createStaffSocket } from '../utils/socket.js';
 import { playAlertChime } from '../utils/sound.js';
 
@@ -18,6 +41,7 @@ const TABS = [
   { id: 'overview', label: 'Overview' },
   { id: 'tables', label: 'Tables & Move' },
   { id: 'attendance', label: 'Attendance' },
+  { id: 'leaves', label: 'Leaves' },
   { id: 'waiters', label: 'Waiters' },
   { id: 'orders', label: 'Orders' },
   { id: 'billing', label: 'Revenue & Feedback' },
@@ -60,36 +84,26 @@ function formatIstTime(iso) {
   });
 }
 
-function toIstTimeInput(iso) {
-  if (!iso) return '';
-  const dt = new Date(iso);
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Kolkata',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).format(dt);
-  return parts === '24:00' ? '00:00' : parts;
-}
-
-function formatMinutes(mins) {
-  if (mins === null || mins === undefined) return '—';
-  const h = Math.floor(mins / 60);
-  const m = mins % 60;
-  return h > 0 ? `${h}h ${m}m` : `${m}m`;
-}
-
-function getCurrentIstMonth() {
-  const ist = new Date(Date.now() + (5 * 60 + 30) * 60 * 1000);
-  return `${ist.getUTCFullYear()}-${String(ist.getUTCMonth() + 1).padStart(2, '0')}`;
-}
-
 export default function ReceptionistDashboardPage() {
+  const { user } = useAuth();
+  const toast = useToast();
   const [activeTab, setActiveTab] = useState('overview');
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
   const [dashboard, setDashboard] = useState(null);
   const [attendance, setAttendance] = useState(null);
+  const [allStaffOptions, setAllStaffOptions] = useState([]);
+  const [attLoading, setAttLoading] = useState(false);
   const [historyRecords, setHistoryRecords] = useState([]);
+  const [historyPagination, setHistoryPagination] = useState(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState('');
   const [monthlySummary, setMonthlySummary] = useState(null);
+
+  const [leaves, setLeaves] = useState([]);
+  const [leavePagination, setLeavePagination] = useState(null);
+  const [leaveLoading, setLeaveLoading] = useState(false);
+  const [leaveError, setLeaveError] = useState('');
 
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -102,18 +116,47 @@ export default function ReceptionistDashboardPage() {
   const [orderStatusFilter, setOrderStatusFilter] = useState('ACTIVE');
   const [attRoleFilter, setAttRoleFilter] = useState('');
   const [attSearch, setAttSearch] = useState('');
+  const [debouncedAttSearch, setDebouncedAttSearch] = useState('');
   const [attMissingOnly, setAttMissingOnly] = useState(false);
-  const [historyMonth, setHistoryMonth] = useState(getCurrentIstMonth());
-  const [historyDate, setHistoryDate] = useState('');
-  const [historyUserId, setHistoryUserId] = useState('');
-  const [summaryMonth, setSummaryMonth] = useState(getCurrentIstMonth());
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedAttSearch(attSearch.trim()), 250);
+    return () => clearTimeout(t);
+  }, [attSearch]);
+  const currentIstMonth = getCurrentIstMonth();
+  const [historyFilters, setHistoryFilters] = useState({
+    dateMode: 'month',
+    month: currentIstMonth,
+    date: '',
+    startDate: '',
+    endDate: '',
+    role: '',
+    userId: '',
+    status: '',
+    missingCheckoutOnly: false,
+    sortBy: 'date',
+    sortDir: 'desc',
+    page: 1,
+    limit: 50,
+  });
+  const [summaryMonth, setSummaryMonth] = useState(currentIstMonth);
+  const [leaveFilters, setLeaveFilters] = useState({
+    userId: '',
+    role: '',
+    status: '',
+    type: '',
+    startDate: '',
+    endDate: '',
+    sortBy: 'createdAt',
+    sortDir: 'desc',
+    page: 1,
+    limit: 20,
+  });
 
   // Modals
   const [assignModal, setAssignModal] = useState(null); // { table, selectedWaiterId }
   const [transferModal, setTransferModal] = useState(null); // { table, targetTableId, reason }
   const [cancelOrderModal, setCancelOrderModal] = useState(null); // { order, mode: 'cancel'|'reject', reason }
-  const [correctModal, setCorrectModal] = useState(null); // { row, status, checkInAt, checkOutAt, reason }
-  const [confirmDialog, setConfirmDialog] = useState(null); // { title, message, confirmLabel, tone, onConfirm }
   const [modalError, setModalError] = useState('');
 
   const showNotice = (msg) => {
@@ -126,32 +169,92 @@ export default function ReceptionistDashboardPage() {
     setDashboard(data);
   }, []);
 
+  const attTodayReqIdRef = useRef(0);
+  const attHistReqIdRef = useRef(0);
+  const leaveReqIdRef = useRef(0);
+
   const loadAttendanceToday = useCallback(async () => {
-    const qs = new URLSearchParams();
-    if (attRoleFilter) qs.set('role', attRoleFilter);
-    if (attSearch.trim()) qs.set('search', attSearch.trim());
-    if (attMissingOnly) qs.set('missingCheckoutOnly', 'true');
-    const data = await apiFetch(`/api/attendance/today?${qs.toString()}`);
-    setAttendance(data);
-  }, [attRoleFilter, attSearch, attMissingOnly]);
+    const reqId = ++attTodayReqIdRef.current;
+    setAttLoading(true);
+    try {
+      const data = await fetchAttendanceToday({
+        role: attRoleFilter,
+        search: debouncedAttSearch,
+        missingCheckoutOnly: attMissingOnly,
+      });
+      if (reqId !== attTodayReqIdRef.current) return;
+      setAttendance(data);
+      if (!attRoleFilter && !debouncedAttSearch && !attMissingOnly && Array.isArray(data?.staff)) {
+        setAllStaffOptions(data.staff);
+      }
+    } finally {
+      if (reqId === attTodayReqIdRef.current) {
+        setAttLoading(false);
+      }
+    }
+  }, [attRoleFilter, debouncedAttSearch, attMissingOnly]);
 
   const loadAttendanceHistory = useCallback(async () => {
-    const qs = new URLSearchParams();
-    if (historyDate) qs.set('date', historyDate);
-    else if (historyMonth) qs.set('month', historyMonth);
-    if (historyUserId) qs.set('userId', historyUserId);
-    const data = await apiFetch(`/api/attendance?${qs.toString()}`);
-    setHistoryRecords(data.records || []);
-  }, [historyDate, historyMonth, historyUserId]);
+    if (
+      historyFilters.dateMode === 'range' &&
+      historyFilters.startDate &&
+      historyFilters.endDate &&
+      historyFilters.startDate > historyFilters.endDate
+    ) {
+      return;
+    }
+    const reqId = ++attHistReqIdRef.current;
+    setHistoryLoading(true);
+    setHistoryError('');
+    try {
+      const data = await fetchAttendanceHistory(historyFilters);
+      if (reqId !== attHistReqIdRef.current) return;
+      setHistoryRecords(data.records || []);
+      setHistoryPagination(data.pagination || null);
+    } catch (err) {
+      if (reqId !== attHistReqIdRef.current) return;
+      setHistoryError(err.message || 'Unable to load attendance history.');
+    } finally {
+      if (reqId === attHistReqIdRef.current) {
+        setHistoryLoading(false);
+      }
+    }
+  }, [historyFilters]);
 
   const loadMonthlySummary = useCallback(async () => {
-    const data = await apiFetch(`/api/attendance/summary?month=${encodeURIComponent(summaryMonth)}`);
+    const data = await fetchAttendanceSummary(summaryMonth);
     setMonthlySummary(data);
   }, [summaryMonth]);
 
+  const loadLeaves = useCallback(async () => {
+    if (leaveFilters.startDate && leaveFilters.endDate && leaveFilters.startDate > leaveFilters.endDate) {
+      return;
+    }
+    const reqId = ++leaveReqIdRef.current;
+    setLeaveLoading(true);
+    setLeaveError('');
+    try {
+      const data = await fetchLeaves(leaveFilters);
+      if (reqId !== leaveReqIdRef.current) return;
+      setLeaves(data.leaves || []);
+      setLeavePagination(data.pagination || null);
+    } catch (err) {
+      if (reqId !== leaveReqIdRef.current) return;
+      setLeaveError(err.message || 'Unable to load leave requests.');
+    } finally {
+      if (reqId === leaveReqIdRef.current) {
+        setLeaveLoading(false);
+      }
+    }
+  }, [leaveFilters]);
+
   const refreshAll = useCallback(async () => {
     try {
-      await Promise.all([loadDashboard(), loadAttendanceToday()]);
+      if (activeTabRef.current === 'attendance' || activeTabRef.current === 'leaves') {
+        await Promise.all([loadDashboard(), loadAttendanceToday()]);
+      } else {
+        await loadDashboard();
+      }
     } catch (err) {
       setError(err.message || 'Failed to load receptionist dashboard.');
     } finally {
@@ -160,17 +263,41 @@ export default function ReceptionistDashboardPage() {
   }, [loadDashboard, loadAttendanceToday]);
 
   useEffect(() => {
-    refreshAll();
-  }, [refreshAll]);
+    loadDashboard()
+      .catch((err) => setError(err.message || 'Failed to load receptionist dashboard.'))
+      .finally(() => setLoading(false));
+  }, [loadDashboard]);
 
   useEffect(() => {
     if (activeTab === 'attendance') {
-      loadAttendanceHistory().catch((e) => setError(e.message));
+      loadAttendanceToday().catch((e) => setError(e.message));
+      loadAttendanceHistory();
       loadMonthlySummary().catch((e) => setError(e.message));
     }
-  }, [activeTab, loadAttendanceHistory, loadMonthlySummary]);
+  }, [activeTab, loadAttendanceToday, loadAttendanceHistory, loadMonthlySummary]);
 
-  // Real-time Socket.IO sync (resynchronizes completely on reconnect)
+  useEffect(() => {
+    if (activeTab === 'leaves') {
+      if (!attendance) {
+        loadAttendanceToday().catch(() => {});
+      }
+      loadLeaves();
+    }
+  }, [activeTab, attendance, loadAttendanceToday, loadLeaves]);
+
+  // Keep latest callbacks in refs so switching tabs never disconnects Socket.IO
+  const loadDashboardRef = useRef(loadDashboard);
+  loadDashboardRef.current = loadDashboard;
+  const loadAttendanceTodayRef = useRef(loadAttendanceToday);
+  loadAttendanceTodayRef.current = loadAttendanceToday;
+  const loadAttendanceHistoryRef = useRef(loadAttendanceHistory);
+  loadAttendanceHistoryRef.current = loadAttendanceHistory;
+  const loadMonthlySummaryRef = useRef(loadMonthlySummary);
+  loadMonthlySummaryRef.current = loadMonthlySummary;
+  const loadLeavesRef = useRef(loadLeaves);
+  loadLeavesRef.current = loadLeaves;
+
+  // Real-time Socket.IO sync (resynchronizes completely on reconnect; never reconnects on tab switch)
   useEffect(() => {
     const token = getAccessToken();
     if (!token) return undefined;
@@ -178,21 +305,35 @@ export default function ReceptionistDashboardPage() {
     const socket = createStaffSocket();
 
     const onSync = () => {
-      loadDashboard().catch(() => {});
+      loadDashboardRef.current().catch(() => {});
     };
 
     const onAttendance = () => {
-      loadDashboard().catch(() => {});
-      loadAttendanceToday().catch(() => {});
-      if (activeTab === 'attendance') {
-        loadAttendanceHistory().catch(() => {});
-        loadMonthlySummary().catch(() => {});
+      loadDashboardRef.current().catch(() => {});
+      loadAttendanceTodayRef.current().catch(() => {});
+      if (activeTabRef.current === 'attendance') {
+        loadAttendanceHistoryRef.current().catch(() => {});
+        loadMonthlySummaryRef.current().catch(() => {});
+      } else if (activeTabRef.current === 'leaves') {
+        loadLeavesRef.current().catch(() => {});
       }
     };
 
+    let hasConnectedOnce = false;
     socket.on('connect', () => {
-      onSync();
-      loadAttendanceToday().catch(() => {});
+      // Avoid duplicate fetches right after initial mount; resync completely on reconnect.
+      if (hasConnectedOnce) {
+        onSync();
+        if (activeTabRef.current === 'attendance') {
+          loadAttendanceTodayRef.current().catch(() => {});
+          loadAttendanceHistoryRef.current().catch(() => {});
+          loadMonthlySummaryRef.current().catch(() => {});
+        } else if (activeTabRef.current === 'leaves') {
+          loadAttendanceTodayRef.current().catch(() => {});
+          loadLeavesRef.current().catch(() => {});
+        }
+      }
+      hasConnectedOnce = true;
     });
     socket.on('table:status', onSync);
     socket.on('session:created', onSync);
@@ -224,7 +365,7 @@ export default function ReceptionistDashboardPage() {
     return () => {
       socket.disconnect();
     };
-  }, [activeTab, loadDashboard, loadAttendanceToday, loadAttendanceHistory, loadMonthlySummary]);
+  }, []);
 
   const eligibleWaiters = useMemo(
     () => (dashboard?.waiters || []).filter((w) => w.availableForAssignment),
@@ -392,12 +533,9 @@ export default function ReceptionistDashboardPage() {
     setBusy(true);
     setError('');
     try {
-      await apiFetch('/api/attendance/check-in', {
-        method: 'POST',
-        body: JSON.stringify({ userId: member.userId }),
-      });
+      await checkInStaff({ userId: member.userId });
       showNotice(`Checked in ${member.name} (PRESENT).`);
-      await Promise.all([loadAttendanceToday(), loadDashboard(), loadMonthlySummary()]);
+      await Promise.all([loadAttendanceToday(), loadDashboard(), loadMonthlySummary(), loadAttendanceHistory()]);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -405,87 +543,42 @@ export default function ReceptionistDashboardPage() {
     }
   }
 
-  function handleCheckOut(member) {
-    setModalError('');
-    setConfirmDialog({
-      title: 'Confirm Check-out',
-      message: `Record check-out time now (IST) for ${member.name}?`,
-      confirmLabel: 'Confirm Check-out',
-      tone: 'primary',
-      onConfirm: async () => {
-        setBusy(true);
-        setError('');
-        setModalError('');
-        try {
-          await apiFetch('/api/attendance/check-out', {
-            method: 'POST',
-            body: JSON.stringify({ userId: member.userId }),
-          });
-          showNotice(`Checked out ${member.name}.`);
-          setConfirmDialog(null);
-          await Promise.all([loadAttendanceToday(), loadDashboard(), loadMonthlySummary()]);
-        } catch (err) {
-          setModalError(err.message || 'Unable to check out.');
-          setError(err.message || 'Unable to check out.');
-        } finally {
-          setBusy(false);
-        }
-      },
-    });
-  }
-
-  function handleMarkAbsent(member) {
-    setModalError('');
-    setConfirmDialog({
-      title: 'Confirm Mark Absent',
-      message: `Mark ${member.name} as ABSENT for today (IST)? You can change it later only using Correction with a reason.`,
-      confirmLabel: 'Confirm Absent',
-      tone: 'danger',
-      onConfirm: async () => {
-        setBusy(true);
-        setError('');
-        setModalError('');
-        try {
-          await apiFetch('/api/attendance', {
-            method: 'POST',
-            body: JSON.stringify({ userId: member.userId, status: 'ABSENT' }),
-          });
-          showNotice(`Marked ${member.name} as ABSENT today.`);
-          setConfirmDialog(null);
-          await Promise.all([loadAttendanceToday(), loadDashboard(), loadMonthlySummary()]);
-        } catch (err) {
-          setModalError(err.message || 'Unable to mark absent.');
-          setError(err.message || 'Unable to mark absent.');
-        } finally {
-          setBusy(false);
-        }
-      },
-    });
-  }
-
-  async function handleCorrectSubmit(e) {
-    e.preventDefault();
-    if (!correctModal) return;
-    if (correctModal.reason.trim().length < 5) {
-      setModalError('Please enter at least 5 characters for the correction reason.');
-      return;
-    }
+  async function handleCheckOut(member) {
     setBusy(true);
     setError('');
-    setModalError('');
     try {
-      const payload = {
-        status: correctModal.status,
-        reason: correctModal.reason.trim(),
-        checkInAt: correctModal.status === 'ABSENT' ? null : correctModal.checkInAt || null,
-        checkOutAt: correctModal.status === 'ABSENT' ? null : correctModal.checkOutAt || null,
-      };
-      await apiFetch(`/api/attendance/${correctModal.row.attendanceId}/correct`, {
-        method: 'PATCH',
-        body: JSON.stringify(payload),
-      });
-      showNotice(`Corrected attendance for ${correctModal.row.name} (logged to audit trail).`);
-      setCorrectModal(null);
+      await checkOutStaff({ userId: member.userId });
+      showNotice(`Checked out ${member.name}.`);
+      await Promise.all([loadAttendanceToday(), loadDashboard(), loadMonthlySummary(), loadAttendanceHistory()]);
+    } catch (err) {
+      setError(err.message || 'Unable to check out.');
+      throw err;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleMarkAttendance(payload) {
+    setBusy(true);
+    setError('');
+    try {
+      await markAttendance(payload);
+      showNotice(`Attendance marked as ${payload.status}.`);
+      await Promise.all([loadAttendanceToday(), loadDashboard(), loadMonthlySummary(), loadAttendanceHistory()]);
+    } catch (err) {
+      setError(err.message || 'Unable to mark attendance.');
+      throw err;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCorrectAttendance(attendanceId, payload, row) {
+    setBusy(true);
+    setError('');
+    try {
+      await correctAttendance(attendanceId, payload);
+      showNotice(`Corrected attendance for ${row?.name || row?.userName || 'staff member'} (logged to audit trail).`);
       await Promise.all([
         loadAttendanceToday(),
         loadAttendanceHistory(),
@@ -493,8 +586,53 @@ export default function ReceptionistDashboardPage() {
         loadDashboard(),
       ]);
     } catch (err) {
-      setModalError(err.message || 'Unable to save correction.');
       setError(err.message || 'Unable to save correction.');
+      throw err;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleApproveLeave(leave) {
+    setBusy(true);
+    setError('');
+    try {
+      await approveLeaveRequest(leave.id);
+      showNotice(`Approved leave for ${leave.userName} (${leave.startDate} to ${leave.endDate}).`);
+      await Promise.all([loadLeaves(), loadAttendanceToday(), loadDashboard(), loadMonthlySummary()]);
+    } catch (err) {
+      setError(err.message || 'Unable to approve leave request.');
+      throw err;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRejectLeave(leave, reason) {
+    setBusy(true);
+    setError('');
+    try {
+      await rejectLeaveRequest(leave.id, reason);
+      showNotice(`Rejected leave request for ${leave.userName}.`);
+      await loadLeaves();
+    } catch (err) {
+      setError(err.message || 'Unable to reject leave request.');
+      throw err;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCancelLeave(leave) {
+    setBusy(true);
+    setError('');
+    try {
+      await cancelLeaveRequest(leave.id);
+      showNotice(`Cancelled leave request #${leave.id}.`);
+      await loadLeaves();
+    } catch (err) {
+      setError(err.message || 'Unable to cancel leave request.');
+      throw err;
     } finally {
       setBusy(false);
     }
@@ -575,9 +713,7 @@ export default function ReceptionistDashboardPage() {
         </div>
 
         {loading ? (
-          <div className="rounded-2xl border border-stone-200 bg-white p-10 text-center text-sm text-stone-500">
-            Loading live restaurant operations…
-          </div>
+          <SkeletonGrid count={6} columns="grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3" itemHeight="h-36" />
         ) : (
           <>
             {/* TAB: OVERVIEW */}
@@ -716,9 +852,10 @@ export default function ReceptionistDashboardPage() {
                 </div>
 
                 {filteredTables.length === 0 ? (
-                  <div className="rounded-2xl border border-stone-200 bg-white p-8 text-center text-sm text-stone-500">
-                    No tables match the current filter.
-                  </div>
+                  <EmptyState
+                    title="No tables match the current filter"
+                    description="Try clearing the search query or selecting All tables."
+                  />
                 ) : (
                   <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                     {filteredTables.map((t) => {
@@ -790,6 +927,18 @@ export default function ReceptionistDashboardPage() {
                                 >
                                   Move Table
                                 </button>
+                                <Link
+                                  to="/staff/tables"
+                                  className="rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 font-semibold text-stone-700 hover:bg-stone-100"
+                                >
+                                  QR &amp; Close →
+                                </Link>
+                                <Link
+                                  to="/staff/billing"
+                                  className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 font-semibold text-emerald-800 hover:bg-emerald-100"
+                                >
+                                  Billing →
+                                </Link>
                               </div>
                             </div>
                           ) : (
@@ -808,282 +957,64 @@ export default function ReceptionistDashboardPage() {
             {/* TAB: ATTENDANCE */}
             {activeTab === 'attendance' && (
               <div className="space-y-6">
-                {attendance?.summary && (
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-                    {[
-                      { label: 'Active Staff', value: attendance.summary.totalStaff },
-                      { label: 'Present Today', value: attendance.summary.presentCount, tone: 'text-emerald-700' },
-                      { label: 'Absent Today', value: attendance.summary.absentCount, tone: 'text-red-700' },
-                      { label: 'Unmarked Yet', value: attendance.summary.unmarkedCount, tone: 'text-stone-600' },
-                      { label: 'Missing Check-out', value: attendance.summary.missingCheckoutCount, tone: 'text-orange-600' },
-                    ].map((c) => (
-                      <div key={c.label} className="rounded-2xl border border-stone-200 bg-white p-4 shadow-sm">
-                        <p className="text-xs text-stone-500">{c.label}</p>
-                        <p className={`mt-1 text-2xl font-bold ${c.tone || 'text-stone-900'}`}>{c.value}</p>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                <AttendanceOverviewPanel
+                  attendance={attendance}
+                  loading={attLoading}
+                  busy={busy}
+                  roleFilter={attRoleFilter}
+                  search={attSearch}
+                  missingCheckoutOnly={attMissingOnly}
+                  onRoleFilterChange={setAttRoleFilter}
+                  onSearchChange={setAttSearch}
+                  onMissingCheckoutChange={setAttMissingOnly}
+                  onCheckIn={handleCheckIn}
+                  onCheckOut={handleCheckOut}
+                  onMarkAttendance={handleMarkAttendance}
+                  onCorrectAttendance={handleCorrectAttendance}
+                />
 
-                <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
-                  <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="text-base font-bold text-stone-900">
-                      Today&apos;s Attendance ({attendance?.date || 'IST'})
-                    </h2>
-                    <div className="flex flex-wrap gap-2">
-                      <input
-                        type="text"
-                        placeholder="Search staff…"
-                        value={attSearch}
-                        onChange={(e) => setAttSearch(e.target.value)}
-                        className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm"
-                      />
-                      <select
-                        value={attRoleFilter}
-                        onChange={(e) => setAttRoleFilter(e.target.value)}
-                        className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm"
-                      >
-                        <option value="">All roles</option>
-                        <option value="WAITER">Waiter</option>
-                        <option value="CHEF">Chef</option>
-                        <option value="RECEPTIONIST">Receptionist</option>
-                        <option value="OWNER">Owner</option>
-                      </select>
-                      <label className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 px-3 py-1.5 text-xs font-medium text-stone-700">
-                        <input
-                          type="checkbox"
-                          checked={attMissingOnly}
-                          onChange={(e) => setAttMissingOnly(e.target.checked)}
-                        />
-                        Missing check-out
-                      </label>
-                    </div>
-                  </div>
-
-                  <p className="mb-3 text-xs text-stone-500">
-                    Unmarked staff are shown as <strong>Unmarked</strong> and are never automatically marked absent.
-                  </p>
-
-                  <div className="overflow-x-auto">
-                    <table className="w-full min-w-[640px] text-left text-sm">
-                      <thead className="border-b border-stone-200 text-xs text-stone-500 uppercase">
-                        <tr>
-                          <th className="py-2 pr-3">Staff</th>
-                          <th className="py-2 pr-3">Role</th>
-                          <th className="py-2 pr-3">Status</th>
-                          <th className="py-2 pr-3">Check-in</th>
-                          <th className="py-2 pr-3">Check-out</th>
-                          <th className="py-2 pr-3">Worked</th>
-                          <th className="py-2 text-right">Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-stone-100">
-                        {(attendance?.staff || []).map((m) => (
-                          <tr key={m.userId}>
-                            <td className="py-3 pr-3 font-medium text-stone-900">
-                              {m.name}
-                              {m.missingCheckout && (
-                                <span className="ml-2 rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-orange-800">
-                                  No check-out
-                                </span>
-                              )}
-                            </td>
-                            <td className="py-3 pr-3 text-xs text-stone-600">{m.role}</td>
-                            <td className="py-3 pr-3">
-                              {m.status === 'PRESENT' ? (
-                                <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
-                                  PRESENT
-                                </span>
-                              ) : m.status === 'ABSENT' ? (
-                                <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-semibold text-red-800">
-                                  ABSENT
-                                </span>
-                              ) : (
-                                <span className="rounded-full bg-stone-100 px-2.5 py-0.5 text-xs font-semibold text-stone-600">
-                                  UNMARKED
-                                </span>
-                              )}
-                            </td>
-                            <td className="py-3 pr-3 text-xs">{formatIstTime(m.checkInAt)}</td>
-                            <td className="py-3 pr-3 text-xs">{formatIstTime(m.checkOutAt)}</td>
-                            <td className="py-3 pr-3 text-xs">{formatMinutes(m.workedMinutes)}</td>
-                            <td className="py-3 text-right">
-                              <div className="inline-flex flex-wrap justify-end gap-1.5">
-                                {(!m.status || (m.status === 'PRESENT' && !m.checkInAt)) && (
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() => handleCheckIn(m)}
-                                    className="rounded-lg bg-emerald-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-800"
-                                  >
-                                    Check In
-                                  </button>
-                                )}
-                                {!m.status && (
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() => handleMarkAbsent(m)}
-                                    className="rounded-lg border border-red-300 bg-white px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-50"
-                                  >
-                                    Mark Absent
-                                  </button>
-                                )}
-                                {m.status === 'PRESENT' && m.checkInAt && !m.checkOutAt && (
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() => handleCheckOut(m)}
-                                    className="rounded-lg bg-sky-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-sky-800"
-                                  >
-                                    Check Out
-                                  </button>
-                                )}
-                                {m.attendanceId && (
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() =>
-                                      setCorrectModal({
-                                        row: m,
-                                        status: m.status,
-                                        checkInAt: toIstTimeInput(m.checkInAt),
-                                        checkOutAt: toIstTimeInput(m.checkOutAt),
-                                        reason: '',
-                                      })
-                                    }
-                                    className="rounded-lg border border-stone-300 bg-white px-2.5 py-1 text-xs font-semibold text-stone-700 hover:bg-stone-100"
-                                  >
-                                    Correct
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-
-                {/* Monthly Summary */}
-                <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
-                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="text-base font-bold text-stone-900">Monthly Attendance Summary</h2>
-                    <input
-                      type="month"
-                      value={summaryMonth}
-                      onChange={(e) => setSummaryMonth(e.target.value)}
-                      className="rounded-lg border border-stone-300 px-3 py-1.5 text-sm"
-                    />
-                  </div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full min-w-[540px] text-left text-sm">
-                      <thead className="border-b border-stone-200 text-xs text-stone-500 uppercase">
-                        <tr>
-                          <th className="py-2 pr-3">Staff</th>
-                          <th className="py-2 pr-3">Role</th>
-                          <th className="py-2 pr-3">Present</th>
-                          <th className="py-2 pr-3">Absent</th>
-                          <th className="py-2 pr-3">Missing Check-out</th>
-                          <th className="py-2">Worked</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-stone-100">
-                        {(monthlySummary?.summaries || []).map((s) => (
-                          <tr key={s.userId}>
-                            <td className="py-2.5 pr-3 font-medium">{s.name}</td>
-                            <td className="py-2.5 pr-3 text-xs text-stone-600">{s.role}</td>
-                            <td className="py-2.5 pr-3 text-emerald-700 font-semibold">{s.presentDays}</td>
-                            <td className="py-2.5 pr-3 text-red-700 font-semibold">{s.absentDays}</td>
-                            <td className="py-2.5 pr-3 text-orange-600">{s.missingCheckoutDays}</td>
-                            <td className="py-2.5 text-xs">{formatMinutes(s.totalWorkedMinutes)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-
-                {/* History & Filter */}
-                <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
-                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="text-base font-bold text-stone-900">Attendance History</h2>
-                    <div className="flex flex-wrap gap-2">
-                      <input
-                        type="date"
-                        value={historyDate}
-                        onChange={(e) => setHistoryDate(e.target.value)}
-                        className="rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs"
-                      />
-                      <input
-                        type="month"
-                        value={historyMonth}
-                        disabled={Boolean(historyDate)}
-                        onChange={(e) => setHistoryMonth(e.target.value)}
-                        className="rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs disabled:opacity-50"
-                      />
-                      <select
-                        value={historyUserId}
-                        onChange={(e) => setHistoryUserId(e.target.value)}
-                        className="rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs"
-                      >
-                        <option value="">All staff</option>
-                        {(attendance?.staff || []).map((m) => (
-                          <option key={m.userId} value={m.userId}>
-                            {m.name}
-                          </option>
-                        ))}
-                      </select>
-                      {historyDate && (
-                        <button
-                          type="button"
-                          onClick={() => setHistoryDate('')}
-                          className="text-xs font-semibold text-amber-700 underline"
-                        >
-                          Clear date
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {historyRecords.length === 0 ? (
-                    <p className="py-6 text-center text-sm text-stone-500">No attendance records found.</p>
-                  ) : (
-                    <div className="overflow-x-auto">
-                      <table className="w-full min-w-[680px] text-left text-xs">
-                        <thead className="border-b border-stone-200 text-stone-500 uppercase">
-                          <tr>
-                            <th className="py-2 pr-3">Date</th>
-                            <th className="py-2 pr-3">Staff</th>
-                            <th className="py-2 pr-3">Status</th>
-                            <th className="py-2 pr-3">Check-in / Out</th>
-                            <th className="py-2 pr-3">Marked By</th>
-                            <th className="py-2">Correction Reason</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-stone-100">
-                          {historyRecords.map((r) => (
-                            <tr key={r.id}>
-                              <td className="py-2 pr-3 font-medium">{r.date}</td>
-                              <td className="py-2 pr-3">{r.userName} ({r.userRole})</td>
-                              <td className="py-2 pr-3 font-semibold">{r.status}</td>
-                              <td className="py-2 pr-3">
-                                {formatIstTime(r.checkInAt)} – {formatIstTime(r.checkOutAt)}
-                              </td>
-                              <td className="py-2 pr-3">
-                                {r.markedByName}
-                                {r.updatedByName ? ` (edited: ${r.updatedByName})` : ''}
-                              </td>
-                              <td className="py-2 text-stone-600">{r.correctionReason || '—'}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
+                <AttendanceHistoryPanel
+                  mode="staff"
+                  records={historyRecords}
+                  pagination={historyPagination}
+                  loading={historyLoading}
+                  error={historyError}
+                  filters={historyFilters}
+                  onFiltersChange={setHistoryFilters}
+                  staffOptions={allStaffOptions.length > 0 ? allStaffOptions : attendance?.staff || []}
+                  monthlySummary={monthlySummary}
+                  summaryMonth={summaryMonth}
+                  onSummaryMonthChange={(m) => {
+                    setSummaryMonth(m);
+                    setHistoryFilters((f) =>
+                      f.dateMode === 'month' ? { ...f, month: m, page: 1 } : f
+                    );
+                  }}
+                  busy={busy}
+                  onCorrectAttendance={handleCorrectAttendance}
+                />
               </div>
+            )}
+
+            {/* TAB: LEAVES */}
+            {activeTab === 'leaves' && (
+              <LeaveRequestsTable
+                mode="staff"
+                actor={user}
+                leaves={leaves}
+                pagination={leavePagination}
+                loading={leaveLoading}
+                busy={busy}
+                error={leaveError}
+                filters={leaveFilters}
+                onFiltersChange={setLeaveFilters}
+                employeeOptions={allStaffOptions.length > 0 ? allStaffOptions : attendance?.staff || []}
+                onApprove={handleApproveLeave}
+                onReject={handleRejectLeave}
+                onCancel={handleCancelLeave}
+                title="Employee Leave Requests"
+                emptyMessage="No leave requests match the selected filters."
+              />
             )}
 
             {/* TAB: WAITERS */}
@@ -1094,18 +1025,23 @@ export default function ReceptionistDashboardPage() {
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <h3 className="text-base font-bold text-stone-900">{w.name}</h3>
-                        <p className="text-xs text-stone-500">
-                          Attendance: <strong>{w.attendanceStatus || 'UNMARKED'}</strong>
-                        </p>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-stone-500">
+                          <AttendanceStatusBadge
+                            status={w.attendanceStatus}
+                            fromApprovedLeave={Boolean(w.onApprovedLeave && w.attendanceStatus !== 'ON_LEAVE')}
+                          />
+                        </div>
                       </div>
                       <span
-                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold whitespace-nowrap ${
                           w.availableForAssignment
                             ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-stone-100 text-stone-600'
+                            : w.onApprovedLeave || w.attendanceStatus === 'ON_LEAVE'
+                              ? 'bg-purple-100 text-purple-800'
+                              : 'bg-stone-100 text-stone-600'
                         }`}
                       >
-                        {w.availableForAssignment ? 'Available' : 'Unavailable'}
+                        {getWaiterEligibilityLabel(w)}
                       </span>
                     </div>
                     <dl className="mt-4 grid grid-cols-3 gap-2 text-center text-xs">
@@ -1125,6 +1061,11 @@ export default function ReceptionistDashboardPage() {
                     {w.missingCheckout && (
                       <p className="mt-3 text-xs font-semibold text-orange-700">
                         Checked in ({formatIstTime(w.checkInAt)}) — check-out pending.
+                      </p>
+                    )}
+                    {w.onApprovedLeave && (
+                      <p className="mt-3 text-xs font-medium text-purple-800">
+                        Excluded from new table assignments while on approved leave.
                       </p>
                     )}
                   </div>
@@ -1286,7 +1227,15 @@ export default function ReceptionistDashboardPage() {
                 </div>
 
                 <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
-                  <h2 className="mb-3 text-base font-bold text-stone-900">Recent Payments</h2>
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-base font-bold text-stone-900">Recent Payments</h2>
+                    <Link
+                      to="/staff/billing"
+                      className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800"
+                    >
+                      Manage Bills &amp; Cash →
+                    </Link>
+                  </div>
                   {(rev?.recentPayments || []).length === 0 ? (
                     <p className="text-sm text-stone-500">No payments recorded yet.</p>
                   ) : (
@@ -1372,32 +1321,33 @@ export default function ReceptionistDashboardPage() {
       </div>
 
       {/* Modal: Assign / Reassign Waiter */}
-      {assignModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <form
-            onSubmit={handleAssignWaiterSubmit}
-            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl"
-          >
-            <h3 className="text-lg font-bold text-stone-900">
-              Assign Waiter — Table {assignModal.table.number}
-            </h3>
+      <Modal
+        open={Boolean(assignModal)}
+        onClose={() => setAssignModal(null)}
+        title={assignModal ? `Assign Waiter — Table ${assignModal.table.number}` : 'Assign Waiter'}
+        maxWidth="max-w-md"
+        busy={busy}
+      >
+        {assignModal && (
+          <form onSubmit={handleAssignWaiterSubmit}>
             {modalError && (
-              <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-800">
+              <div className="mb-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-800">
                 {modalError}
               </div>
             )}
             {eligibleWaiters.length === 0 ? (
-              <p className="mt-3 text-sm text-red-700">
-                No waiters are marked PRESENT today. Check in a waiter under Attendance first.
+              <p className="text-sm text-red-700">
+                No waiters are eligible today (must be PRESENT, LATE, or HALF_DAY and not on approved leave). Check in a waiter under Attendance first.
               </p>
             ) : (
               <select
                 required
+                aria-label="Select eligible waiter"
                 value={assignModal.selectedWaiterId}
                 onChange={(e) =>
                   setAssignModal((prev) => ({ ...prev, selectedWaiterId: e.target.value }))
                 }
-                className="mt-4 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                className="staff-select"
               >
                 {eligibleWaiters.map((w) => (
                   <option key={w.id} value={w.id}>
@@ -1410,99 +1360,107 @@ export default function ReceptionistDashboardPage() {
               <button
                 type="button"
                 onClick={() => setAssignModal(null)}
-                className="rounded-lg border border-stone-300 px-4 py-2 text-sm"
+                className="staff-btn-secondary"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={busy || eligibleWaiters.length === 0}
-                className="rounded-lg bg-amber-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                className="staff-btn-primary"
               >
                 {busy ? 'Saving…' : 'Save Assignment'}
               </button>
             </div>
           </form>
-        </div>
-      )}
+        )}
+      </Modal>
 
       {/* Modal: Transfer Table */}
-      {transferModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <form
-            onSubmit={handleTransferSubmit}
-            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl"
-          >
-            <h3 className="text-lg font-bold text-stone-900">
-              Move Table {transferModal.table.number} Guests
-            </h3>
-            <p className="mt-1 text-xs text-stone-500">
-              Orders, bills, and guest session tokens are preserved automatically.
-            </p>
+      <Modal
+        open={Boolean(transferModal)}
+        onClose={() => setTransferModal(null)}
+        title={transferModal ? `Move Table ${transferModal.table.number} Guests` : 'Move Table'}
+        subtitle="Orders, bills, and guest session tokens are preserved automatically."
+        maxWidth="max-w-md"
+        busy={busy}
+      >
+        {transferModal && (
+          <form onSubmit={handleTransferSubmit} className="space-y-3">
             {modalError && (
-              <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-800">
+              <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-800">
                 {modalError}
               </div>
             )}
-            <label className="mt-4 block text-xs font-semibold text-stone-700">Target Available Table</label>
-            <select
-              required
-              value={transferModal.targetTableId}
-              onChange={(e) =>
-                setTransferModal((prev) => ({ ...prev, targetTableId: e.target.value }))
-              }
-              className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
-            >
-              {availableTargetTables.map((t) => (
-                <option key={t.id} value={t.id}>
-                  Table {t.number} ({t.seats} seats{t.label ? ` · ${t.label}` : ''})
-                </option>
-              ))}
-            </select>
-            <label className="mt-3 block text-xs font-semibold text-stone-700">Reason (optional)</label>
-            <input
-              type="text"
-              maxLength={300}
-              value={transferModal.reason}
-              onChange={(e) => setTransferModal((prev) => ({ ...prev, reason: e.target.value }))}
-              placeholder="e.g., Guest requested larger table"
-              className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
-            />
-            <div className="mt-5 flex justify-end gap-2">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-stone-700">Target Available Table</label>
+              <select
+                required
+                aria-label="Target available table"
+                value={transferModal.targetTableId}
+                onChange={(e) =>
+                  setTransferModal((prev) => ({ ...prev, targetTableId: e.target.value }))
+                }
+                className="staff-select"
+              >
+                {availableTargetTables.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    Table {t.number} ({t.seats} seats{t.label ? ` · ${t.label}` : ''})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-stone-700">Reason (optional)</label>
+              <input
+                type="text"
+                maxLength={300}
+                value={transferModal.reason}
+                onChange={(e) => setTransferModal((prev) => ({ ...prev, reason: e.target.value }))}
+                placeholder="e.g., Guest requested larger table"
+                className="staff-input"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => setTransferModal(null)}
-                className="rounded-lg border border-stone-300 px-4 py-2 text-sm"
+                className="staff-btn-secondary"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={busy}
-                className="rounded-lg bg-amber-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                className="staff-btn-primary"
               >
                 {busy ? 'Moving…' : 'Confirm Move'}
               </button>
             </div>
           </form>
-        </div>
-      )}
+        )}
+      </Modal>
 
       {/* Modal: Reject / Cancel Order */}
-      {cancelOrderModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <form
-            onSubmit={handleConfirmOrderCancel}
-            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl"
-          >
-            <h3 className="text-lg font-bold text-stone-900">
-              {cancelOrderModal.mode === 'reject' ? 'Reject' : 'Cancel'} {cancelOrderModal.order.orderNumber}
-            </h3>
-            <p className="mt-1 text-xs text-stone-500">
-              Mandatory reason recorded permanently in audit logs.
-            </p>
+      <Modal
+        open={Boolean(cancelOrderModal)}
+        onClose={() => {
+          setModalError('');
+          setCancelOrderModal(null);
+        }}
+        title={
+          cancelOrderModal
+            ? `${cancelOrderModal.mode === 'reject' ? 'Reject' : 'Cancel'} ${cancelOrderModal.order.orderNumber}`
+            : 'Cancel Order'
+        }
+        subtitle="Mandatory reason recorded permanently in audit logs."
+        maxWidth="max-w-md"
+        busy={busy}
+      >
+        {cancelOrderModal && (
+          <form onSubmit={handleConfirmOrderCancel}>
             {modalError && (
-              <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-800">
+              <div className="mb-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-800">
                 {modalError}
               </div>
             )}
@@ -1516,7 +1474,7 @@ export default function ReceptionistDashboardPage() {
                 setCancelOrderModal((prev) => ({ ...prev, reason: e.target.value }));
               }}
               placeholder="Enter reason (at least 3 characters)…"
-              className="mt-3 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+              className="staff-input"
             />
             <p className="mt-1 text-[11px] text-stone-500">
               {cancelOrderModal.reason.trim().length}/3 minimum characters
@@ -1528,158 +1486,22 @@ export default function ReceptionistDashboardPage() {
                   setModalError('');
                   setCancelOrderModal(null);
                 }}
-                className="rounded-lg border border-stone-300 px-4 py-2 text-sm"
+                className="staff-btn-secondary"
               >
                 Back
               </button>
               <button
                 type="submit"
                 disabled={busy}
-                className="rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                className="staff-btn-danger"
               >
                 {busy ? 'Submitting…' : 'Confirm'}
               </button>
             </div>
           </form>
-        </div>
-      )}
+        )}
+      </Modal>
 
-      {/* Modal: Correct Attendance */}
-      {correctModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <form
-            onSubmit={handleCorrectSubmit}
-            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl"
-          >
-            <h3 className="text-lg font-bold text-stone-900">
-              Correct Attendance — {correctModal.row.name}
-            </h3>
-            <p className="mt-1 text-xs text-stone-500">
-              Original and updated values are preserved in the audit log.
-            </p>
-            {modalError && (
-              <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-800">
-                {modalError}
-              </div>
-            )}
-            <label className="mt-4 block text-xs font-semibold text-stone-700">Status</label>
-            <select
-              value={correctModal.status}
-              onChange={(e) => setCorrectModal((prev) => ({ ...prev, status: e.target.value }))}
-              className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
-            >
-              <option value="PRESENT">PRESENT</option>
-              <option value="ABSENT">ABSENT</option>
-            </select>
-
-            {correctModal.status === 'PRESENT' && (
-              <div className="mt-3 grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-stone-700">Check-in (IST)</label>
-                  <input
-                    type="time"
-                    value={correctModal.checkInAt}
-                    onChange={(e) =>
-                      setCorrectModal((prev) => ({ ...prev, checkInAt: e.target.value }))
-                    }
-                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-stone-700">Check-out (IST)</label>
-                  <input
-                    type="time"
-                    value={correctModal.checkOutAt}
-                    onChange={(e) =>
-                      setCorrectModal((prev) => ({ ...prev, checkOutAt: e.target.value }))
-                    }
-                    className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
-                  />
-                </div>
-              </div>
-            )}
-
-            <label className="mt-3 block text-xs font-semibold text-stone-700">
-              Mandatory Correction Reason
-            </label>
-            <textarea
-              required
-              minLength={5}
-              rows={3}
-              value={correctModal.reason}
-              onChange={(e) => {
-                setModalError('');
-                setCorrectModal((prev) => ({ ...prev, reason: e.target.value }));
-              }}
-              placeholder="Explain why this record is being corrected (at least 5 characters)…"
-              className="mt-1 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
-            />
-            <p className="mt-1 text-[11px] text-stone-500">
-              {correctModal.reason.trim().length}/5 minimum characters
-            </p>
-
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setModalError('');
-                  setCorrectModal(null);
-                }}
-                className="rounded-lg border border-stone-300 px-4 py-2 text-sm"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={busy}
-                className="rounded-lg bg-amber-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
-              >
-                {busy ? 'Saving…' : 'Save Correction'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* In-app Confirmation Modal (reliable on Android Chrome) */}
-      {confirmDialog && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
-            <h3 className="text-lg font-bold text-stone-900">{confirmDialog.title}</h3>
-            <p className="mt-2 text-sm text-stone-600">{confirmDialog.message}</p>
-            {modalError && (
-              <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-800">
-                {modalError}
-              </div>
-            )}
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  setModalError('');
-                  setConfirmDialog(null);
-                }}
-                className="rounded-lg border border-stone-300 px-4 py-2 text-sm text-stone-700"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={confirmDialog.onConfirm}
-                className={`rounded-lg px-4 py-2 text-sm font-semibold text-white disabled:opacity-50 ${
-                  confirmDialog.tone === 'danger'
-                    ? 'bg-red-700 hover:bg-red-800'
-                    : 'bg-sky-700 hover:bg-sky-800'
-                }`}
-              >
-                {busy ? 'Processing…' : confirmDialog.confirmLabel}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </StaffLayout>
   );
 }

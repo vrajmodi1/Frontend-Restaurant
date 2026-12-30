@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   Bar,
   BarChart,
@@ -12,12 +13,40 @@ import {
   YAxis,
 } from 'recharts';
 import StaffLayout from '../components/StaffLayout.jsx';
-import { apiDownloadBlob, apiFetch } from '../utils/api.js';
+import EmployeeManagementPanel from '../components/employees/EmployeeManagementPanel.jsx';
+import StaffTwoFactorPanel from '../components/security/StaffTwoFactorPanel.jsx';
+import AttendanceHistoryPanel from '../components/attendance/AttendanceHistoryPanel.jsx';
+import AttendanceOverviewPanel from '../components/attendance/AttendanceOverviewPanel.jsx';
+import LeaveRequestsTable from '../components/leaves/LeaveRequestsTable.jsx';
+import { EmptyState, Modal, SkeletonGrid, useToast } from '../components/ui/index.js';
+import { useAuth } from '../context/AuthContext.jsx';
+import {
+  approveLeaveRequest,
+  checkInStaff,
+  checkOutStaff,
+  correctAttendance,
+  fetchAttendanceHistory,
+  fetchAttendanceSummary,
+  fetchAttendanceToday,
+  fetchLeaves,
+  fetchOwnerEmployees,
+  markAttendance,
+  rejectLeaveRequest,
+  cancelLeaveRequest,
+} from '../services/attendanceLeaveApi.js';
+import { apiDownloadBlob, apiFetch, getAccessToken } from '../utils/api.js';
+import { getCurrentIstMonth } from '../utils/attendanceConstants.js';
+import { createStaffSocket } from '../utils/socket.js';
 
 const TABS = [
   { id: 'analytics', label: 'Analytics' },
+  { id: 'employees', label: 'Employees' },
+  { id: 'attendance', label: 'Attendance' },
+  { id: 'leaves', label: 'Leaves' },
   { id: 'reports', label: 'PDF Reports' },
   { id: 'settings', label: 'Settings' },
+  { id: 'abandoned', label: 'Unpaid / Abandoned' },
+  { id: 'security', label: 'Staff 2FA' },
   { id: 'audit', label: 'Audit Logs' },
 ];
 
@@ -79,12 +108,92 @@ function DeltaBadge({ delta, isMoney = false }) {
 }
 
 export default function OwnerDashboardPage() {
-  const [activeTab, setActiveTab] = useState('analytics');
+  const { user } = useAuth();
+  const { showToast } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlTab = searchParams.get('tab');
+  const initialTab = TABS.some((t) => t.id === urlTab) ? urlTab : 'analytics';
+  const [activeTab, setActiveTabState] = useState(initialTab);
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+
+  const setActiveTab = useCallback((nextTab) => {
+    setActiveTabState(nextTab);
+    setSearchParams((prev) => {
+      const copy = new URLSearchParams(prev);
+      copy.set('tab', nextTab);
+      return copy;
+    }, { replace: true });
+  }, [setSearchParams]);
+
+  useEffect(() => {
+    if (urlTab && TABS.some((t) => t.id === urlTab) && urlTab !== activeTab) {
+      setActiveTabState(urlTab);
+    }
+  }, [urlTab, activeTab]);
+
   const [period, setPeriod] = useState('12m');
   const [analytics, setAnalytics] = useState(null);
+  const [inventorySummary, setInventorySummary] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+
+  // Attendance state (shared panels)
+  const currentMonth = getCurrentIstMonth();
+  const [attendanceToday, setAttendanceToday] = useState(null);
+  const [attTodayLoading, setAttTodayLoading] = useState(false);
+  const [attRoleFilter, setAttRoleFilter] = useState('');
+  const [attSearch, setAttSearch] = useState('');
+  const [debouncedAttSearch, setDebouncedAttSearch] = useState('');
+  const [attMissingOnly, setAttMissingOnly] = useState(false);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedAttSearch(attSearch.trim()), 250);
+    return () => clearTimeout(t);
+  }, [attSearch]);
+  const [attBusy, setAttBusy] = useState(false);
+  const [summaryMonth, setSummaryMonth] = useState(currentMonth);
+  const [monthlySummary, setMonthlySummary] = useState(null);
+  const [attHistoryFilters, setAttHistoryFilters] = useState({
+    dateMode: 'month',
+    month: currentMonth,
+    date: '',
+    startDate: '',
+    endDate: '',
+    role: '',
+    userId: '',
+    status: '',
+    missingCheckoutOnly: false,
+    sortBy: 'date',
+    sortDir: 'desc',
+    page: 1,
+    limit: 50,
+  });
+  const [attHistoryRecords, setAttHistoryRecords] = useState([]);
+  const [attHistoryPagination, setAttHistoryPagination] = useState(null);
+  const [attHistoryLoading, setAttHistoryLoading] = useState(false);
+  const [attHistoryError, setAttHistoryError] = useState('');
+
+  // Leave state (shared table)
+  const [employees, setEmployees] = useState([]);
+  const [employeesLoaded, setEmployeesLoaded] = useState(false);
+  const [leaveFilters, setLeaveFilters] = useState({
+    userId: '',
+    role: '',
+    status: '',
+    type: '',
+    startDate: '',
+    endDate: '',
+    sortBy: 'createdAt',
+    sortDir: 'desc',
+    page: 1,
+    limit: 20,
+  });
+  const [leaves, setLeaves] = useState([]);
+  const [leavePagination, setLeavePagination] = useState(null);
+  const [leaveLoading, setLeaveLoading] = useState(false);
+  const [leaveError, setLeaveError] = useState('');
 
   // PDF Reports
   const [downloadingType, setDownloadingType] = useState(null);
@@ -97,6 +206,8 @@ export default function OwnerDashboardPage() {
 
   // Audit Logs
   const [auditData, setAuditData] = useState(null);
+  const [abandonedSessions, setAbandonedSessions] = useState([]);
+  const [abandonedLoading, setAbandonedLoading] = useState(false);
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditFilters, setAuditFilters] = useState({
     startDate: '',
@@ -112,8 +223,17 @@ export default function OwnerDashboardPage() {
     setLoading(true);
     setError('');
     try {
-      const data = await apiFetch(`/api/owner/analytics?period=${encodeURIComponent(selectedPeriod)}`);
-      setAnalytics(data);
+      const [analyticsRes, invRes] = await Promise.allSettled([
+        apiFetch(`/api/owner/analytics?period=${encodeURIComponent(selectedPeriod)}`),
+        apiFetch('/api/inventory/summary'),
+      ]);
+      if (analyticsRes.status === 'rejected') {
+        throw analyticsRes.reason;
+      }
+      setAnalytics(analyticsRes.value);
+      if (invRes.status === 'fulfilled' && invRes.value?.summary) {
+        setInventorySummary(invRes.value.summary);
+      }
     } catch (err) {
       setError(err.message || 'Unable to load owner analytics.');
     } finally {
@@ -143,6 +263,19 @@ export default function OwnerDashboardPage() {
     }
   }, []);
 
+  const loadAbandonedSessions = useCallback(async () => {
+    setAbandonedLoading(true);
+    setError('');
+    try {
+      const data = await apiFetch('/api/owner/abandoned-sessions');
+      setAbandonedSessions(data.sessions || []);
+    } catch (err) {
+      setError(err.message || 'Unable to load abandoned sessions.');
+    } finally {
+      setAbandonedLoading(false);
+    }
+  }, []);
+
   const loadAuditLogs = useCallback(async (filters = auditFilters) => {
     setAuditLoading(true);
     setError('');
@@ -164,6 +297,100 @@ export default function OwnerDashboardPage() {
     }
   }, [auditFilters]);
 
+  const loadEmployees = useCallback(async () => {
+    if (employeesLoaded) return;
+    try {
+      const res = await fetchOwnerEmployees({ limit: 100 });
+      setEmployees(res.employees || res.users || []);
+      setEmployeesLoaded(true);
+    } catch {
+      // Fallback to staff list from attendance overview if employee directory fails
+    }
+  }, [employeesLoaded]);
+
+  const attTodayReqIdRef = useRef(0);
+  const attHistReqIdRef = useRef(0);
+  const leaveReqIdRef = useRef(0);
+
+  const loadAttendanceToday = useCallback(async () => {
+    const reqId = ++attTodayReqIdRef.current;
+    setAttTodayLoading(true);
+    try {
+      const data = await fetchAttendanceToday({
+        role: attRoleFilter,
+        search: debouncedAttSearch,
+        missingCheckoutOnly: attMissingOnly,
+      });
+      if (reqId !== attTodayReqIdRef.current) return;
+      setAttendanceToday(data);
+    } catch (err) {
+      if (reqId !== attTodayReqIdRef.current) return;
+      setError(err.message || "Unable to load today's attendance.");
+    } finally {
+      if (reqId === attTodayReqIdRef.current) {
+        setAttTodayLoading(false);
+      }
+    }
+  }, [attRoleFilter, debouncedAttSearch, attMissingOnly]);
+
+  const loadMonthlySummary = useCallback(async () => {
+    try {
+      const data = await fetchAttendanceSummary(summaryMonth);
+      setMonthlySummary(data);
+    } catch (err) {
+      setError(err.message || 'Unable to load monthly attendance summary.');
+    }
+  }, [summaryMonth]);
+
+  const loadAttendanceHistory = useCallback(async () => {
+    if (
+      attHistoryFilters.dateMode === 'range' &&
+      attHistoryFilters.startDate &&
+      attHistoryFilters.endDate &&
+      attHistoryFilters.startDate > attHistoryFilters.endDate
+    ) {
+      return;
+    }
+    const reqId = ++attHistReqIdRef.current;
+    setAttHistoryLoading(true);
+    setAttHistoryError('');
+    try {
+      const data = await fetchAttendanceHistory(attHistoryFilters);
+      if (reqId !== attHistReqIdRef.current) return;
+      setAttHistoryRecords(data.records || []);
+      setAttHistoryPagination(data.pagination || null);
+    } catch (err) {
+      if (reqId !== attHistReqIdRef.current) return;
+      setAttHistoryError(err.message || 'Unable to load attendance history.');
+    } finally {
+      if (reqId === attHistReqIdRef.current) {
+        setAttHistoryLoading(false);
+      }
+    }
+  }, [attHistoryFilters]);
+
+  const loadLeaves = useCallback(async () => {
+    if (leaveFilters.startDate && leaveFilters.endDate && leaveFilters.startDate > leaveFilters.endDate) {
+      return;
+    }
+    const reqId = ++leaveReqIdRef.current;
+    setLeaveLoading(true);
+    setLeaveError('');
+    try {
+      const data = await fetchLeaves(leaveFilters);
+      if (reqId !== leaveReqIdRef.current) return;
+      setLeaves(data.leaves || []);
+      setLeavePagination(data.pagination || null);
+    } catch (err) {
+      if (reqId !== leaveReqIdRef.current) return;
+      setLeaveError(err.message || 'Unable to load leave requests.');
+    } finally {
+      if (reqId === leaveReqIdRef.current) {
+        setLeaveLoading(false);
+      }
+    }
+  }, [leaveFilters]);
+
   useEffect(() => {
     loadAnalytics(period);
   }, [period, loadAnalytics]);
@@ -171,7 +398,165 @@ export default function OwnerDashboardPage() {
   useEffect(() => {
     if (activeTab === 'settings' && !settingsForm) loadSettings();
     if (activeTab === 'audit') loadAuditLogs(auditFilters);
-  }, [activeTab, settingsForm, loadSettings, loadAuditLogs, auditFilters]);
+    if (activeTab === 'abandoned') loadAbandonedSessions();
+  }, [activeTab, settingsForm, loadSettings, loadAuditLogs, auditFilters, loadAbandonedSessions]);
+
+  useEffect(() => {
+    if (activeTab === 'attendance') {
+      loadAttendanceToday();
+      loadMonthlySummary();
+      loadAttendanceHistory();
+      loadEmployees();
+    }
+  }, [activeTab, loadAttendanceToday, loadMonthlySummary, loadAttendanceHistory, loadEmployees]);
+
+  useEffect(() => {
+    if (activeTab === 'leaves') {
+      loadLeaves();
+      loadEmployees();
+    }
+  }, [activeTab, loadLeaves, loadEmployees]);
+
+  // Single Socket.IO connection for live attendance updates (never reconnects on tab switches)
+  const attendanceTodayRef = useRef(loadAttendanceToday);
+  attendanceTodayRef.current = loadAttendanceToday;
+  const monthlySummaryRef = useRef(loadMonthlySummary);
+  monthlySummaryRef.current = loadMonthlySummary;
+  const attendanceHistoryRef = useRef(loadAttendanceHistory);
+  attendanceHistoryRef.current = loadAttendanceHistory;
+  const leavesRef = useRef(loadLeaves);
+  leavesRef.current = loadLeaves;
+
+  useEffect(() => {
+    const token = getAccessToken();
+    if (!token) return undefined;
+
+    const socket = createStaffSocket();
+    socket.on('attendance:updated', () => {
+      if (activeTabRef.current === 'attendance') {
+        attendanceTodayRef.current();
+        monthlySummaryRef.current();
+        attendanceHistoryRef.current();
+      } else if (activeTabRef.current === 'leaves') {
+        leavesRef.current();
+      }
+    });
+
+    return () => {
+      socket.disconnect();
+    };
+  }, []);
+
+  async function handleOwnerCheckIn(member) {
+    setAttBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await checkInStaff({ userId: member.userId });
+      setNotice(`Checked in ${member.name}.`);
+      await Promise.all([loadAttendanceToday(), loadMonthlySummary(), loadAttendanceHistory()]);
+    } catch (err) {
+      setError(err.message || 'Unable to check in staff member.');
+    } finally {
+      setAttBusy(false);
+    }
+  }
+
+  async function handleOwnerCheckOut(member) {
+    setAttBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await checkOutStaff({ userId: member.userId });
+      setNotice(`Checked out ${member.name}.`);
+      await Promise.all([loadAttendanceToday(), loadMonthlySummary(), loadAttendanceHistory()]);
+    } catch (err) {
+      setError(err.message || 'Unable to check out staff member.');
+      throw err;
+    } finally {
+      setAttBusy(false);
+    }
+  }
+
+  async function handleOwnerMarkAttendance(payload) {
+    setAttBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await markAttendance(payload);
+      setNotice(`Attendance marked as ${payload.status}.`);
+      await Promise.all([loadAttendanceToday(), loadMonthlySummary(), loadAttendanceHistory()]);
+    } catch (err) {
+      setError(err.message || 'Unable to mark attendance.');
+      throw err;
+    } finally {
+      setAttBusy(false);
+    }
+  }
+
+  async function handleOwnerCorrectAttendance(attendanceId, payload, row) {
+    setAttBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await correctAttendance(attendanceId, payload);
+      setNotice(`Corrected attendance for ${row?.name || row?.userName || 'staff member'}.`);
+      await Promise.all([loadAttendanceToday(), loadMonthlySummary(), loadAttendanceHistory()]);
+    } catch (err) {
+      setError(err.message || 'Unable to correct attendance.');
+      throw err;
+    } finally {
+      setAttBusy(false);
+    }
+  }
+
+  async function handleOwnerApproveLeave(leave) {
+    setAttBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await approveLeaveRequest(leave.id);
+      setNotice(`Approved leave for ${leave.userName} (${leave.startDate} to ${leave.endDate}).`);
+      await Promise.all([loadLeaves(), loadAttendanceToday(), loadMonthlySummary()]);
+    } catch (err) {
+      setError(err.message || 'Unable to approve leave request.');
+      throw err;
+    } finally {
+      setAttBusy(false);
+    }
+  }
+
+  async function handleOwnerRejectLeave(leave, reason) {
+    setAttBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await rejectLeaveRequest(leave.id, reason);
+      setNotice(`Rejected leave request for ${leave.userName}.`);
+      await loadLeaves();
+    } catch (err) {
+      setError(err.message || 'Unable to reject leave request.');
+      throw err;
+    } finally {
+      setAttBusy(false);
+    }
+  }
+
+  async function handleOwnerCancelLeave(leave) {
+    setAttBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await cancelLeaveRequest(leave.id);
+      setNotice(`Cancelled leave request #${leave.id}.`);
+      await loadLeaves();
+    } catch (err) {
+      setError(err.message || 'Unable to cancel leave request.');
+      throw err;
+    } finally {
+      setAttBusy(false);
+    }
+  }
 
   async function handleDownloadReport(type) {
     setDownloadingType(type);
@@ -182,9 +567,13 @@ export default function OwnerDashboardPage() {
         `/api/owner/reports/${type}?period=${encodeURIComponent(period)}`,
         `spice-courtyard-${type}-${period}.pdf`
       );
-      setNotice(`Downloaded ${type} PDF report for ${analytics?.range?.label || period}.`);
+      const msg = `Downloaded ${type} PDF report for ${analytics?.range?.label || period}.`;
+      setNotice(msg);
+      showToast({ variant: 'success', message: msg });
     } catch (err) {
-      setError(err.message || 'Unable to download PDF report.');
+      const msg = err.message || 'Unable to download PDF report.';
+      setError(msg);
+      showToast({ variant: 'error', message: msg });
     } finally {
       setDownloadingType(null);
     }
@@ -218,7 +607,9 @@ export default function OwnerDashboardPage() {
         serviceChargeRate: String(res.settings.serviceChargeRate),
       });
       setSettingsConfirmOpen(false);
-      setNotice('Restaurant settings updated and recorded in audit logs. Historical bills are unchanged.');
+      const msg = 'Restaurant settings updated and recorded in audit logs. Historical bills are unchanged.';
+      setNotice(msg);
+      showToast({ variant: 'success', message: msg });
     } catch (err) {
       setSettingsError(err.message || 'Unable to save settings.');
     } finally {
@@ -292,14 +683,38 @@ export default function OwnerDashboardPage() {
         {/* TAB 1: ANALYTICS */}
         {activeTab === 'analytics' && (
           loading ? (
-            <div className="rounded-2xl border border-stone-200 bg-white p-10 text-center text-sm text-stone-500">
-              Calculating real-time analytics from PostgreSQL…
-            </div>
+            <SkeletonGrid count={4} columns="grid-cols-2 gap-3 sm:grid-cols-4" itemHeight="h-28" />
           ) : s ? (
             <div className="space-y-6">
               <p className="text-xs text-stone-500">
                 Showing <strong>{analytics.range.startDate}</strong> to <strong>{analytics.range.endDate}</strong> ({analytics.range.label}) vs immediately preceding equal period. Revenue counts <strong>PAID bills only</strong>.
               </p>
+
+              {/* Inventory & Low-Stock Alerts Banner */}
+              {inventorySummary && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-sm">
+                  <div className="flex flex-wrap items-center gap-3 text-stone-800">
+                    <span className="font-semibold text-amber-950">Inventory Snapshot:</span>
+                    <span>{inventorySummary.activeIngredients ?? 0} active items</span>
+                    <span>·</span>
+                    <span className={inventorySummary.lowStockCount > 0 ? 'font-bold text-red-700' : 'text-emerald-700'}>
+                      {inventorySummary.lowStockCount ?? 0} low-stock alert(s)
+                    </span>
+                    {inventorySummary.totalValuation !== undefined && (
+                      <>
+                        <span>·</span>
+                        <span>Valuation {formatInr(inventorySummary.totalValuation)}</span>
+                      </>
+                    )}
+                  </div>
+                  <Link
+                    to="/staff/inventory"
+                    className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800"
+                  >
+                    Open Inventory →
+                  </Link>
+                </div>
+              )}
 
               {/* Summary KPI cards */}
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -537,6 +952,73 @@ export default function OwnerDashboardPage() {
           )
         )}
 
+        {/* TAB: ATTENDANCE */}
+        {activeTab === 'attendance' && (
+          <div className="space-y-6">
+            <AttendanceOverviewPanel
+              attendance={attendanceToday}
+              loading={attTodayLoading}
+              busy={attBusy}
+              roleFilter={attRoleFilter}
+              search={attSearch}
+              missingCheckoutOnly={attMissingOnly}
+              onRoleFilterChange={setAttRoleFilter}
+              onSearchChange={setAttSearch}
+              onMissingCheckoutChange={setAttMissingOnly}
+              onCheckIn={handleOwnerCheckIn}
+              onCheckOut={handleOwnerCheckOut}
+              onMarkAttendance={handleOwnerMarkAttendance}
+              onCorrectAttendance={handleOwnerCorrectAttendance}
+              onFilterByEmployee={(m) => {
+                setLeaveFilters((f) => ({ ...f, userId: String(m.userId), page: 1 }));
+                setActiveTab('leaves');
+              }}
+            />
+
+            <AttendanceHistoryPanel
+              mode="staff"
+              records={attHistoryRecords}
+              pagination={attHistoryPagination}
+              loading={attHistoryLoading}
+              error={attHistoryError}
+              filters={attHistoryFilters}
+              onFiltersChange={setAttHistoryFilters}
+              staffOptions={employees.length > 0 ? employees : attendanceToday?.staff || []}
+              monthlySummary={monthlySummary}
+              summaryMonth={summaryMonth}
+              onSummaryMonthChange={(m) => {
+                setSummaryMonth(m);
+                setAttHistoryFilters((f) =>
+                  f.dateMode === 'month' ? { ...f, month: m, page: 1 } : f
+                );
+              }}
+              busy={attBusy}
+              onCorrectAttendance={handleOwnerCorrectAttendance}
+            />
+          </div>
+        )}
+
+        {/* TAB: LEAVES */}
+        {activeTab === 'leaves' && (
+          <LeaveRequestsTable
+            mode="staff"
+            actor={user}
+            leaves={leaves}
+            pagination={leavePagination}
+            loading={leaveLoading}
+            busy={attBusy}
+            error={leaveError}
+            filters={leaveFilters}
+            onFiltersChange={setLeaveFilters}
+            employeeOptions={employees.length > 0 ? employees : attendanceToday?.staff || []}
+            onApprove={handleOwnerApproveLeave}
+            onReject={handleOwnerRejectLeave}
+            onCancel={handleOwnerCancelLeave}
+            title="Staff Leave Requests & History"
+            emptyMessage="No leave requests match the selected filters."
+          />
+        )}
+
         {/* TAB 2: PDF REPORTS */}
         {activeTab === 'reports' && (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -712,6 +1194,85 @@ export default function OwnerDashboardPage() {
         )}
 
         {/* TAB 4: AUDIT LOGS (READ-ONLY) */}
+        {activeTab === 'abandoned' && (
+          <div className="space-y-4 rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
+            <div>
+              <h2 className="text-lg font-bold text-stone-900">Unpaid / Abandoned Closed Sessions</h2>
+              <p className="text-xs text-stone-500">
+                Closed sessions with preserved unpaid orders or PENDING bills. These records are
+                excluded from revenue analytics and removed from active kitchen/waiter queues.
+              </p>
+            </div>
+            {abandonedLoading ? (
+              <p className="py-8 text-center text-sm text-stone-500">Loading abandoned sessions…</p>
+            ) : abandonedSessions.length === 0 ? (
+              <p className="py-8 text-center text-sm text-emerald-700">
+                No unpaid abandoned sessions found.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {abandonedSessions.map((s) => (
+                  <div
+                    key={s.id}
+                    className="rounded-xl border border-amber-200 bg-amber-50/50 p-4 text-sm"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <p className="font-bold text-stone-900">
+                          Table {s.tableNumber} — {s.guestName} (Session #{s.id})
+                        </p>
+                        <p className="text-xs text-stone-600">
+                          Closed {formatIstDateTime(s.closedAt)}
+                          {s.closedBy ? ` by ${s.closedBy.name} (${s.closedBy.role})` : ''}
+                        </p>
+                        {s.reason && (
+                          <p className="mt-1 text-xs font-medium text-amber-950">
+                            Reason: {s.reason}
+                          </p>
+                        )}
+                      </div>
+                      <div className="text-right">
+                        <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-semibold text-red-800">
+                          UNPAID
+                        </span>
+                        <p className="mt-1 font-mono text-sm font-bold text-stone-900">
+                          {formatInr(s.unpaidEstimate)}
+                        </p>
+                        {s.bill && (
+                          <p className="text-[11px] text-stone-600">
+                            Bill {s.bill.billNumber} ({s.bill.status})
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <ul className="mt-2 space-y-1 border-t border-amber-200/70 pt-2 text-xs text-stone-700">
+                      {s.orders.map((o) => (
+                        <li key={o.id} className="flex justify-between gap-2">
+                          <span>
+                            Order #{o.id} ({o.status}) —{' '}
+                            {o.items.map((it) => `${it.quantity}× ${it.name}`).join(', ')}
+                          </span>
+                          <span className="font-mono">{formatInr(o.subtotal)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {activeTab === 'employees' && (
+          <EmployeeManagementPanel
+            onEmployeesChanged={() => {
+              setEmployeesLoaded(false);
+            }}
+          />
+        )}
+
+        {activeTab === 'security' && <StaffTwoFactorPanel />}
+
         {activeTab === 'audit' && (
           <div className="space-y-4 rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
             <div>
@@ -771,7 +1332,10 @@ export default function OwnerDashboardPage() {
             {auditLoading ? (
               <p className="py-6 text-center text-sm text-stone-500">Loading audit logs…</p>
             ) : (auditData?.logs || []).length === 0 ? (
-              <p className="py-6 text-center text-sm text-stone-500">No audit entries match these filters.</p>
+              <EmptyState
+                title="No audit entries match these filters"
+                description="Try adjusting the date range, staff member, or action filter."
+              />
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[720px] text-left text-xs">
@@ -787,44 +1351,56 @@ export default function OwnerDashboardPage() {
                   </thead>
                   <tbody className="divide-y divide-stone-100">
                     {auditData.logs.map((log) => (
-                      <tr key={log.id} className="align-top">
-                        <td className="py-2.5 pr-3 whitespace-nowrap">{formatIstDateTime(log.createdAt)}</td>
-                        <td className="py-2.5 pr-3">
-                          <span className="font-medium text-stone-900">{log.userName}</span>
-                          {log.userRole && <span className="ml-1 text-[10px] text-stone-500">({log.userRole})</span>}
-                        </td>
-                        <td className="py-2.5 pr-3 font-mono text-[11px] font-semibold text-amber-900">{log.action}</td>
-                        <td className="py-2.5 pr-3">
-                          {log.entity}
-                          {log.entityId ? ` #${log.entityId}` : ''}
-                        </td>
-                        <td className="py-2.5 pr-3 font-mono text-[10px] text-stone-500">{log.ipAddress || '—'}</td>
-                        <td className="py-2.5 text-right">
-                          {(log.oldValue || log.newValue) && (
-                            <button
-                              type="button"
-                              onClick={() => setExpandedAuditId((cur) => (cur === log.id ? null : log.id))}
-                              className="font-semibold text-amber-700 underline"
-                            >
-                              {expandedAuditId === log.id ? 'Hide' : 'View'}
-                            </button>
-                          )}
-                          {expandedAuditId === log.id && (
-                            <div className="mt-2 grid gap-2 text-left sm:grid-cols-2">
-                              {log.oldValue && (
-                                <pre className="max-h-40 overflow-auto rounded-lg bg-red-50 p-2 text-[10px] text-red-900">
-                                  {JSON.stringify(log.oldValue, null, 2)}
-                                </pre>
-                              )}
-                              {log.newValue && (
-                                <pre className="max-h-40 overflow-auto rounded-lg bg-emerald-50 p-2 text-[10px] text-emerald-900">
-                                  {JSON.stringify(log.newValue, null, 2)}
-                                </pre>
-                              )}
-                            </div>
-                          )}
-                        </td>
-                      </tr>
+                      <Fragment key={log.id}>
+                        <tr className="align-top">
+                          <td className="py-2.5 pr-3 whitespace-nowrap">{formatIstDateTime(log.createdAt)}</td>
+                          <td className="py-2.5 pr-3">
+                            <span className="font-medium text-stone-900">{log.userName}</span>
+                            {log.userRole && <span className="ml-1 text-[10px] text-stone-500">({log.userRole})</span>}
+                          </td>
+                          <td className="py-2.5 pr-3 font-mono text-[11px] font-semibold text-amber-900">{log.action}</td>
+                          <td className="py-2.5 pr-3">
+                            {log.entity}
+                            {log.entityId ? ` #${log.entityId}` : ''}
+                          </td>
+                          <td className="py-2.5 pr-3 font-mono text-[10px] text-stone-500">{log.ipAddress || '—'}</td>
+                          <td className="py-2.5 text-right">
+                            {(log.oldValue || log.newValue) && (
+                              <button
+                                type="button"
+                                onClick={() => setExpandedAuditId((cur) => (cur === log.id ? null : log.id))}
+                                className="font-semibold text-amber-700 underline"
+                              >
+                                {expandedAuditId === log.id ? 'Hide' : 'View'}
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                        {expandedAuditId === log.id && (
+                          <tr className="bg-stone-50/70">
+                            <td colSpan={6} className="p-3">
+                              <div className="grid gap-3 text-left sm:grid-cols-2">
+                                {log.oldValue && (
+                                  <div>
+                                    <p className="mb-1 text-[10px] font-semibold uppercase text-red-700">Previous Value</p>
+                                    <pre className="max-h-40 overflow-auto rounded-lg border border-red-200 bg-red-50 p-2 text-[10px] text-red-900">
+                                      {JSON.stringify(log.oldValue, null, 2)}
+                                    </pre>
+                                  </div>
+                                )}
+                                {log.newValue && (
+                                  <div>
+                                    <p className="mb-1 text-[10px] font-semibold uppercase text-emerald-700">New Value</p>
+                                    <pre className="max-h-40 overflow-auto rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-[10px] text-emerald-900">
+                                      {JSON.stringify(log.newValue, null, 2)}
+                                    </pre>
+                                  </div>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
                     ))}
                   </tbody>
                 </table>
@@ -861,11 +1437,16 @@ export default function OwnerDashboardPage() {
       </div>
 
       {/* Confirmation modal for Restaurant Settings updates */}
-      {settingsConfirmOpen && settingsForm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
-            <h3 className="text-lg font-bold text-stone-900">Confirm Settings Update</h3>
-            <p className="mt-2 text-sm text-stone-600">
+      <Modal
+        open={settingsConfirmOpen && Boolean(settingsForm)}
+        onClose={() => setSettingsConfirmOpen(false)}
+        title="Confirm Settings Update"
+        maxWidth="max-w-md"
+        busy={settingsBusy}
+      >
+        {settingsForm && (
+          <>
+            <p className="text-sm text-stone-600">
               Apply changes to <strong>{settingsForm.restaurantName}</strong> (GST: <strong>{settingsForm.gstRate}%</strong>, Service Charge: <strong>{settingsForm.serviceChargeRate}%</strong>)? Historical bills remain completely unchanged, and this update will be logged in Audit Logs.
             </p>
             {settingsError && (
@@ -878,7 +1459,7 @@ export default function OwnerDashboardPage() {
                 type="button"
                 disabled={settingsBusy}
                 onClick={() => setSettingsConfirmOpen(false)}
-                className="rounded-xl border border-stone-300 px-4 py-2 text-sm text-stone-700"
+                className="staff-btn-secondary"
               >
                 Cancel
               </button>
@@ -886,14 +1467,14 @@ export default function OwnerDashboardPage() {
                 type="button"
                 disabled={settingsBusy}
                 onClick={confirmSaveSettings}
-                className="rounded-xl bg-amber-700 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
+                className="staff-btn-primary"
               >
                 {settingsBusy ? 'Saving…' : 'Confirm Save'}
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
     </StaffLayout>
   );
 }

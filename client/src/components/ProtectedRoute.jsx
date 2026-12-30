@@ -20,6 +20,11 @@ export default function ProtectedRoute({ allowedRoles, children }) {
     return <Navigate to="/login" state={{ from: location }} replace />;
   }
 
+  // Hard-block operational routes while mandatory 2FA re-enrollment is pending.
+  if (user?.mustEnrollTwoFactor && location.pathname !== '/staff/security') {
+    return <Navigate to="/staff/security" replace />;
+  }
+
   if (allowedRoles && !allowedRoles.includes(user.role)) {
     return <Navigate to="/unauthorized" replace />;
   }
